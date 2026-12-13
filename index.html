@@ -31,15 +31,17 @@
           <h2>Network Scan</h2>
           <p>Scan your authorized home network to discover connected devices</p>
           <div class="scan-controls">
-            <span class="scan-status">Demo Mode</span>
-            <span class="note">(Real network scanning requires local agent or Administrator privileges)</span>
+            <span id="scan-mode" class="scan-status">Demo Mode</span>
+            <span id="scan-note" class="note">(Real network scanning requires local agent or Administrator privileges)</span>
           </div>
           <div class="input-group">
-            <input type="text" id="subnetInput" class="subnet-input" placeholder="192.168.1.0/24" readonly>
-            <button class="scan-btn" id="scanBtn" disabled>Scan Network</button>
-            <button class="stop-btn" id="stopBtn" style="display:none;">Stop</button>
+            <input type="text" id="subnetInput" class="subnet-input" placeholder="192.168.1.0/24" onfocus="this.style.borderColor='var(--accent)'" onblur="if(this.value&&!validateSubnet(this.value),this.style.borderColor='rgba(244,63,94,0.3)')else this.style.borderColor=''">
+            <div class="button-group">
+              <button class="scan-btn" id="scanBtn">Scan Network</button>
+              <button class="stop-btn" id="stopBtn" style="display:none;">Stop</button>
+            </div>
           </div>
-          <div class="hint">Scanning a different subnet will mark previous devices offline</div>
+          <div class="hint" id="hint-text">Scanning a different subnet will mark previous devices offline</div>
         </div>
         
         <div class="stats-grid">
@@ -58,10 +60,15 @@
         </div>
       </div>
       
-      <div class="demo-info">
+      <div class="demo-info" id="demo-info">
         <h3>Demo Mode</h3>
-        <p>This website runs entirely in your browser. Real network discovery from JavaScript is restricted by browser security policies. Click "Scan Demo Data" to see the scanner capabilities.</p>
-        <p class="limitation">Browser JavaScript cannot perform ARP scans or raw packet scanning. This scanner uses demo data to demonstrate the interface and features.</p>
+        <p>This website runs entirely in your browser. Real network discovery from JavaScript is restricted by browser security policies.</p>
+        <p class="demo-details">Click "Scan Network" to load sample device data and demonstrate the scanner interface and features. No actual network scanning occurs.</p>
+        <p class="limitation">Browser JavaScript cannot perform ARP scans or raw packet scanning. This scanner uses demo data to demonstrate the interface and features. <a href="#limitations" style="color:var(--accent);text-decoration:underline">Learn about scanning limitations</a>.</p>
+      </div>
+      
+      <div class="scan-history" id="scan-history">
+        <!-- Scan history will be injected here -->
       </div>
     </section>
   </main>
@@ -69,7 +76,7 @@
   <section id="devices" class="devices-section">
     <h2>Discovered Devices</h2>
     <div class="no-devices" id="noDevices">
-      <p>No devices scanned yet. Click "Scan Demo Data" to load sample devices.</p>
+      <p>No devices scanned yet. Click "Scan Network" to load sample devices.</p>
     </div>
     <div class="devices-table" id="devicesTable">
       <table>
@@ -92,10 +99,10 @@
   <section id="risk-assessment" class="risk-section">
     <h2>Security Risk Assessment</h2>
     <div class="risk-legend">
-      <span class="risk-badge high">High Risk</span>
-      <span class="risk-badge medium">Medium Risk</span>
-      <span class="risk-badge low">Low Risk</span>
-      <span class="risk-badge clean">Clean</span>
+      <span class="risk-badge high" title="High risk services exposed (e.g., SMB, RDP)">High Risk</span>
+      <span class="risk-badge medium" title="Medium risk services accessible on network">Medium Risk</span>
+      <span class="risk-badge low" title="Low risk common services">Low Risk</span>
+      <span class="risk-badge clean" title="No high or medium risk services detected">Clean</span>
     </div>
     <div class="risk-stats" id="riskStats">
       <div class="risk-item">
@@ -111,13 +118,17 @@
         <strong id="lowCount">0</strong>
       </div>
     </div>
+    <p class="risk-note">Risk assessment is based on open ports and does not indicate compromise. Open ports show potential exposure, not proof of compromise.</p>
   </section>
 
   <section id="export" class="export-section">
     <h2>Export Report</h2>
     <p>Download a CSV report of your scan results</p>
-    <button class="btn-export" id="exportBtn" disabled>Export CSV</button>
-    <p class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Risk Level, Open Ports</p>
+    <div class="export-actions">
+      <button class="btn-export" id="exportBtn">Export CSV</button>
+      <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Risk Level, Open Ports</span>
+    </div>
+    <p class="export-note small">This report contains demo data for demonstration purposes. No real network scanning occurred.</p>
   </section>
 </main>
 
