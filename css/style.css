@@ -17,6 +17,12 @@
   --border: #334155;
   --radius: 12px;
   --transition: 0.3s ease;
+  
+  /* Mode switch colors */
+  --mode-demo-bg: rgba(249, 115, 22, 0.15);
+  --mode-live-bg: rgba(34, 197, 94, 0.15);
+  --mode-demo-text: #F97316;
+  --mode-live-text: #22C55E;
 }
 
 /* ---------- Base Reset ---------- */
@@ -28,6 +34,60 @@
 
 html {
   scroll-behavior: smooth;
+}
+
+/* ---------- Mode Switcher ---------- */
+.mode-switcher {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: 1rem;
+  flex-wrap: wrap;
+}
+
+.mode-badge {
+  background: var(--mode-demo-bg);
+  color: var(--mode-demo-text);
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: var(--transition);
+}
+
+.mode-switcher.live .mode-badge {
+  background: var(--mode-live-bg);
+  color: var(--mode-live-text);
+}
+
+.mode-btn {
+  background: var(--warning);
+  color: var(--bg);
+  border: none;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition);
+  white-space: nowrap;
+}
+
+.mode-btn:hover {
+  background: var(--accent-hover);
+}
+
+.mode-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Live mode class on body */
+body.live .mode-switcher {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 body {

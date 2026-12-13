@@ -23,6 +23,12 @@
         <li><a href="#features">Features</a></li>
       </ul>
     </nav>
+    
+    <!-- Mode Switcher -->
+    <div class="mode-switcher" id="mode-switcher">
+      <span id="mode-badge" class="mode-badge">Demo Mode</span>
+      <button id="mode-switch" class="mode-btn" title="Switch between Live and Demo mode">Demo</button>
+    </div>
   </header>
 
   <main class="container">
@@ -38,7 +44,7 @@
           <div class="input-group">
             <input type="text" id="subnetInput" class="subnet-input" placeholder="192.168.1.0/24" onfocus="this.style.borderColor='var(--accent)'" onblur="if(this.value&&!validateSubnet(this.value),this.style.borderColor='rgba(244,63,94,0.3)')else this.style.borderColor=''">
             <div class="button-group">
-              <button class="scan-btn" id="scanBtn" disabled>Scan Network</button>
+              <button class="scan-btn" id="scanBtn">Scan Network</button>
               <button class="stop-btn" id="stopBtn" style="display:none;">Stop</button>
             </div>
           </div>
@@ -49,7 +55,7 @@
             Agent: checking connection...
           </div>
 
-          <!-- Demo mode info -->
+          <!-- Demo mode info (shown when agent offline or mode is demo) -->
           <div id="demo-info" style="display:none; margin-top: 1rem; background: var(--card); padding: 1.5rem; border-radius: var(--radius); border: 1px solid var(--border);">
             <h3 style="color: var(--warning); margin-bottom: 0.5rem;">Demo Mode</h3>
             <p>This website runs entirely in your browser. Real network discovery from JavaScript is restricted by browser security policies.</p>
@@ -57,7 +63,7 @@
             <p class="limitation">Browser JavaScript cannot perform ARP scans or raw packet scanning. This scanner uses demo data to demonstrate the interface and features. <a href="#limitations" style="color:var(--accent);text-decoration:underline">Learn about scanning limitations</a>.</p>
           </div>
 
-          <!-- Live mode info (shown when agent connected) -->
+          <!-- Live mode info (shown when agent connected and mode is live) -->
           <div id="live-info" style="display:none; margin-top: 1rem; background: var(--card); padding: 1.5rem; border-radius: var(--radius); border: 1px solid var(--border);">
             <h3 style="color: var(--success); margin-bottom: 0.5rem;">Live Mode</h3>
             <p>Connected to local network scanner agent. Real device discovery active.</p>
