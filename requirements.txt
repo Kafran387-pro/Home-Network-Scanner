@@ -1,0 +1,3 @@
+# The scanner itself only needs the standard library.
+# scapy enables the fast ARP sweep and is strongly recommended.
+scapy>=2.5
