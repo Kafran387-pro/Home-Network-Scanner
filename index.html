@@ -38,33 +38,46 @@
           <div class="input-group">
             <input type="text" id="subnetInput" class="subnet-input" placeholder="192.168.1.0/24" onfocus="this.style.borderColor='var(--accent)'" onblur="if(this.value&&!validateSubnet(this.value),this.style.borderColor='rgba(244,63,94,0.3)')else this.style.borderColor=''">
             <div class="button-group">
-              <button class="scan-btn" id="scanBtn">Scan Network</button>
+              <button class="scan-btn" id="scanBtn" disabled>Scan Network</button>
               <button class="stop-btn" id="stopBtn" style="display:none;">Stop</button>
             </div>
           </div>
           <div class="hint" id="hint-text">Scanning a different subnet will mark previous devices offline</div>
-        </div>
+          
+          <!-- Agent connection status -->
+          <div id="connection-status" style="margin-top: 1rem; font-size: 14px; color: var(--muted);">
+            Agent: checking connection...
+          </div>
 
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-value" id="deviceCount">0</div>
-            <div class="stat-label">Devices Found</div>
+          <!-- Demo mode info -->
+          <div id="demo-info" style="display:none; margin-top: 1rem; background: var(--card); padding: 1.5rem; border-radius: var(--radius); border: 1px solid var(--border);">
+            <h3 style="color: var(--warning); margin-bottom: 0.5rem;">Demo Mode</h3>
+            <p>This website runs entirely in your browser. Real network discovery from JavaScript is restricted by browser security policies.</p>
+            <p class="demo-details">Click "Scan Network" to load sample device data and demonstrate the scanner interface and features. No actual network scanning occurs.</p>
+            <p class="limitation">Browser JavaScript cannot perform ARP scans or raw packet scanning. This scanner uses demo data to demonstrate the interface and features. <a href="#limitations" style="color:var(--accent);text-decoration:underline">Learn about scanning limitations</a>.</p>
           </div>
-          <div class="stat-card">
-            <div class="stat-value" id="openPorts">0</div>
-            <div class="stat-label">Open Ports</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-value" id="riskCount">0</div>
-            <div class="stat-label">Risky Devices</div>
-          </div>
-        </div>
 
-        <div class="demo-info">
-          <h3>Demo Mode</h3>
-          <p>This website runs entirely in your browser. Real network discovery from JavaScript is restricted by browser security policies.</p>
-          <p class="demo-details">Click "Scan Network" to load sample device data and demonstrate the scanner interface and features. No actual network scanning occurs.</p>
-          <p class="limitation">Browser JavaScript cannot perform ARP scans or raw packet scanning. This scanner uses demo data to demonstrate the interface and features. <a href="#limitations" style="color:var(--accent);text-decoration:underline">Learn about scanning limitations</a>.</p>
+          <!-- Live mode info (shown when agent connected) -->
+          <div id="live-info" style="display:none; margin-top: 1rem; background: var(--card); padding: 1.5rem; border-radius: var(--radius); border: 1px solid var(--border);">
+            <h3 style="color: var(--success); margin-bottom: 0.5rem;">Live Mode</h3>
+            <p>Connected to local network scanner agent. Real device discovery active.</p>
+            <p class="demo-details">Scan results are from your authorized local network. Only scan networks you own or have explicit permission to test.</p>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-value" id="deviceCount">0</div>
+              <div class="stat-label">Devices Found</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="openPorts">0</div>
+              <div class="stat-label">Open Ports</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="riskCount">0</div>
+              <div class="stat-label">Risky Devices</div>
+            </div>
+          </div>
         </div>
 
         <div class="scan-history" id="scan-history">
@@ -126,7 +139,7 @@
     <h2>Export Report</h2>
     <p>Download a CSV report of your scan results</p>
     <div class="export-actions">
-      <button class="btn-export" id="exportBtn">Export CSV</button>
+      <button class="btn-export" id="exportBtn" disabled>Export CSV</button>
       <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Risk Level, Open Ports</span>
     </div>
     <p class="export-note small">This report contains demo data for demonstration purposes. No real network scanning occurred.</p>
