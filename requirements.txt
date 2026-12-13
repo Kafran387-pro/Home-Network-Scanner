@@ -1,0 +1,5 @@
+Flask>=3.0,<4.0
+
+# Optional but strongly recommended: enables the fast ARP sweep.
+# On Windows install Npcap (https://npcap.com) as well.
+scapy>=2.5
