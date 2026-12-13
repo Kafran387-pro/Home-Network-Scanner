@@ -5,15 +5,15 @@
 :root {
   --bg: #0B1220;
   --bg-secondary: #111C33;
-  --card: #1A2540;
-  --accent: #06F0A8;
-  --accent-hover: #05C09C;
+  --card: #111C33;
+  --accent: #4ADE80;
+  --accent-hover: #36D0A0;
   --danger: #FF4757;
   --warning: #F97316;
   --success: #22C55E;
   --muted: #64748B;
   --text: #FFFFFF;
-  --text-secondary: #F1F5F9;
+  --text-secondary: #E2E8F0;
   --border: #334155;
   --radius: 12px;
   --transition: 0.3s ease;
@@ -31,7 +31,7 @@ html {
 }
 
 body {
-  font-family: 'Inter', 'SF Pro', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
   min-height: 100vh;
@@ -135,7 +135,7 @@ nav a:hover {
 .scan-section h2 {
   color: var(--accent);
   margin-bottom: 1rem;
-  font-size: 32px;
+  font-size: 34px;
 }
 
 .scan-controls {
@@ -147,17 +147,17 @@ nav a:hover {
 
 .scan-status {
   background: var(--danger);
-  color: white;
+  color: var(--text);
   padding: 0.25rem 0.5rem;
   border-radius: 4px;
-  font-size: 0.75rem;
+  font-size: 12px;
   font-weight: 500;
 }
 
 .note {
-  color: var(--muted);
-  font-size: 16px;
-  margin-left: 1rem;
+  color: var(--text-secondary);
+  font-size: 14px;
+  margin-left: 0.5rem;
 }
 
 /* Input group */
@@ -173,10 +173,10 @@ nav a:hover {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 0.75rem 1rem;
+  padding: 14px 32px;
   color: var(--text);
   font-size: 18px;
-  font-family: 'Inter', 'SF Pro', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   width: 350px;
   transition: var(--transition);
   outline: none;
@@ -185,7 +185,7 @@ nav a:hover {
 .subnet-input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(6, 240, 168, 0.15);
+  box-shadow: 0 0 0 3px rgba(6, 218, 160, 0.15);
 }
 
 .subnet-input:valid {
@@ -209,12 +209,12 @@ nav a:hover {
   background: var(--accent);
   color: var(--bg);
   border: none;
-  padding: 0.75rem 1.5rem;
+  padding: 14px 32px;
   border-radius: var(--radius);
   font-weight: 600;
   cursor: pointer;
   font-size: 18px;
-  font-family: 'Inter', 'SF Pro', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   transition: var(--transition);
   white-space: nowrap;
 }
@@ -233,11 +233,12 @@ nav a:hover {
   background: var(--danger);
   color: white;
   border: none;
-  padding: 0.75rem 1.5rem;
+  padding: 14px 32px;
   border-radius: var(--radius);
   font-weight: 500;
   cursor: pointer;
   font-size: 18px;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   margin-left: 0.5rem;
   display: none;
 }
@@ -247,7 +248,7 @@ nav a:hover {
 }
 
 .hint {
-  color: var(--muted);
+  color: var(--text-secondary);
   font-size: 16px;
   margin-top: 0.5rem;
   text-align: center;
@@ -260,31 +261,32 @@ nav a:hover {
   border-radius: var(--radius);
   border: 1px solid var(--border);
   margin-top: 1rem;
+  margin-bottom: 2rem;
 }
 
 .demo-info h3 {
   color: var(--accent);
   margin-bottom: 0.5rem;
-  font-size: 20px;
+  font-size: 34px;
 }
 
 .demo-info p {
   color: var(--text-secondary);
   font-size: 16px;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.25rem;
 }
 
 .demo-info .demo-details {
-  margin-bottom: 0.75rem;
-  font-size: 15px;
+  margin-bottom: 0.25rem;
+  font-size: 14px;
   color: var(--text-secondary);
 }
 
 .demo-info .limitation {
   color: var(--warning);
-  margin-top: 0.5rem;
+  margin-top: 0.25rem;
   font-style: italic;
-  font-size: 15px;
+  font-size: 13px;
 }
 
 /* Button group */
@@ -339,7 +341,7 @@ nav a:hover {
 .devices-section h2 {
   color: var(--accent);
   margin-bottom: 1.5rem;
-  font-size: 32px;
+  font-size: 34px;
 }
 
 .no-devices {
@@ -476,7 +478,7 @@ nav a:hover {
 .risk-section h2 {
   color: var(--accent);
   margin-bottom: 1.5rem;
-  font-size: 32px;
+  font-size: 34px;
 }
 
 .risk-legend {
@@ -550,14 +552,14 @@ nav a:hover {
 /* Export Section */
 .export-section {
   padding: 2rem;
-  max-width: 1200px;
+  max-width: 1200x;
   margin: 0 auto;
 }
 
 .export-section h2 {
   color: var(--accent);
   margin-bottom: 1rem;
-  font-size: 32px;
+  font-size: 34px;
 }
 
 .export-section p {
@@ -583,7 +585,7 @@ nav a:hover {
   transition: var(--transition);
   width: 100%;
   font-size: 18px;
-  font-family: 'Inter', 'SF Pro', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 .btn-export:hover {
