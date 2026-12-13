@@ -70,7 +70,16 @@
           <div id="live-info" class="mode-info live" style="display:none;">
             <h3>Live Mode</h3>
             <p>Connected to the local Python agent - real device discovery active.</p>
-            <p class="mode-details">Results come from <code>http://127.0.0.1:5000</code> on your machine. Only scan networks you own or have permission to test.</p>
+            <p class="mode-details">Results come from the agent on your computer. Only scan networks you own or have permission to test.</p>
+
+            <label class="field-label" for="agentUrl">Agent address</label>
+            <div class="agent-url-row">
+              <input type="url" id="agentUrl" class="subnet-input agent-url-input"
+                     placeholder="http://127.0.0.1:5000" spellcheck="false"
+                     autocomplete="off" inputmode="url" aria-label="Local agent address">
+              <button id="agentConnectBtn" class="refresh-btn" type="button">Connect</button>
+            </div>
+            <p class="mode-details">On a phone or another device, enter your computer's LAN address (e.g. <code>http://192.168.1.10:5000</code>) and start the agent with <code>py agent.py --lan</code>.</p>
           </div>
 
           <div class="stats-grid">
@@ -101,6 +110,7 @@
   <section id="devices" class="devices-section">
     <h2>Discovered Devices</h2>
     <div id="data-banner" class="data-banner demo" style="display:none;"></div>
+    <div id="duplicate-warning" class="duplicate-warning" style="display:none;"></div>
     <div class="no-devices" id="noDevices">
       <p>No devices scanned yet. Click "Scan Network" to start.</p>
     </div>
@@ -112,6 +122,7 @@
             <th>MAC Address</th>
             <th>Hostname</th>
             <th>Vendor</th>
+            <th>Status</th>
             <th>Risk</th>
             <th>Open Ports</th>
           </tr>
@@ -151,7 +162,7 @@
     <p>Download a CSV report of your scan results</p>
     <div class="export-actions">
       <button class="btn-export" id="exportBtn" type="button" disabled>Export CSV</button>
-      <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Risk Level, Open Ports, Scan Mode</span>
+      <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Status, Risk Level, Open Ports, Scan Mode</span>
     </div>
     <p class="export-note small">Demo exports are labelled DEMO in the file name and the Scan Mode column. Live exports contain real agent data.</p>
   </section>

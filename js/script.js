@@ -2,7 +2,7 @@
 // Live Mode  -> real results from the local Python agent (http://127.0.0.1:5000)
 // Demo Mode  -> clearly labelled sample data, never mixed with live results
 
-const AGENT_URL = 'http://127.0.0.1:5000';
+const DEFAULT_AGENT_URL = 'http://127.0.0.1:5000';
 const AGENT_TIMEOUT_MS = 2500;
 const POLL_INTERVAL_MS = 1000;
 const MAX_POLLS = 60; // 60s timeout for a live scan
@@ -18,14 +18,41 @@ const DEMO_DEVICES = [
 // ---------------------------------------------------------------
 // State
 // ---------------------------------------------------------------
-let currentMode = 'demo';   // 'demo' | 'live'
+let currentMode = 'demo';   // 'demo' or 'live'
 let agentOnline = false;
 let scanning = false;
 let currentDevices = [];     // what is currently rendered
+let currentDuplicates = [];  // duplicate-IP conflicts reported by the agent
 let scanHistory = [];
 let pollCount = 0;
+let pollTimer = null;
+let healthTimer = null;
+let agentUrl = DEFAULT_AGENT_URL;
 
 const dom = {};
+
+// localStorage can throw (Safari private mode, disabled storage) - never let
+// a storage error break the mode switcher.
+const storage = {
+  get(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* ignore */ }
+  },
+  remove(key) {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
+  },
+  getJSON(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch { return fallback; }
+  },
+  setJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+  }
+};
 
 // ---------------------------------------------------------------
 // Boot
@@ -41,12 +68,15 @@ document.addEventListener('DOMContentLoaded', () => {
     modeBtn: document.getElementById('mode-switch'),
     modeSwitcher: document.getElementById('mode-switcher'),
     connectionStatus: document.getElementById('connection-status'),
+    agentUrl: document.getElementById('agentUrl'),
+    agentConnectBtn: document.getElementById('agentConnectBtn'),
     demoInfo: document.getElementById('demo-info'),
     liveInfo: document.getElementById('live-info'),
     deviceBody: document.getElementById('deviceBody'),
     noDevices: document.getElementById('noDevices'),
     devicesTable: document.getElementById('devicesTable'),
     dataBanner: document.getElementById('data-banner'),
+    duplicateWarning: document.getElementById('duplicate-warning'),
     deviceCount: document.getElementById('deviceCount'),
     openPorts: document.getElementById('openPorts'),
     riskCount: document.getElementById('riskCount'),
@@ -63,6 +93,12 @@ document.addEventListener('DOMContentLoaded', () => {
   dom.refreshBtn.addEventListener('click', refreshResults);
   dom.exportBtn.addEventListener('click', exportCSV);
   dom.modeBtn.addEventListener('click', toggleMode);
+  if (dom.agentConnectBtn) dom.agentConnectBtn.addEventListener('click', applyAgentUrl);
+  if (dom.agentUrl) {
+    dom.agentUrl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); applyAgentUrl(); }
+    });
+  }
 
   dom.subnetInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); startScan(); }
@@ -78,22 +114,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
   loadHistory();
 
-  const savedSubnet = localStorage.getItem('hns_subnet');
+  agentUrl = normalizeAgentUrl(storage.get('hns_agent_url') || DEFAULT_AGENT_URL);
+  if (dom.agentUrl) dom.agentUrl.value = agentUrl;
+
+  const savedSubnet = storage.get('hns_subnet');
   dom.subnetInput.value = savedSubnet || '192.168.1.0/24';
 
+  // Restore the last explicit choice. If the user never chose, default to Demo
+  // and upgrade to Live automatically when the agent answers.
+  const savedMode = storage.get('hns_mode');
   renderEmpty();
-  setMode('demo', { silent: true });
-  connectToAgent(); // upgrades to Live Mode when the agent is running
+  setMode(savedMode === 'live' ? 'live' : 'demo', { silent: true, persist: false });
+  connectToAgent({ autoSwitch: savedMode !== 'demo' });
+  startHealthChecks();
 });
 
 // ---------------------------------------------------------------
 // Agent communication
 // ---------------------------------------------------------------
+function normalizeAgentUrl(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  if (!s) return DEFAULT_AGENT_URL;
+  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+  return s.replace(/\/+$/, '');
+}
+
 async function agentFetch(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AGENT_TIMEOUT_MS);
   try {
-    const res = await fetch(AGENT_URL + path, { ...options, signal: controller.signal });
+    const res = await fetch(agentUrl + path, { ...options, signal: controller.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.json();
   } finally {
@@ -101,14 +151,33 @@ async function agentFetch(path, options = {}) {
   }
 }
 
-async function connectToAgent() {
+// "Connect" button in the Live panel: lets phones point at the PC's LAN IP.
+async function applyAgentUrl() {
+  if (!dom.agentUrl) return;
+  const next = normalizeAgentUrl(dom.agentUrl.value);
+  dom.agentUrl.value = next;
+  const previous = agentUrl;
+  agentUrl = next;
+  const ok = await connectToAgent({ autoSwitch: false });
+  if (ok) {
+    storage.set('hns_agent_url', next);
+    if (!scanning) setMode('live');
+    toast('Connected to agent at ' + next, 'info');
+  } else {
+    agentUrl = previous;
+    dom.agentUrl.value = previous;
+    toast('No agent at ' + next + '. Start it with: py agent.py --lan', 'error');
+  }
+}
+
+async function connectToAgent({ autoSwitch = false } = {}) {
   try {
     const status = await agentFetch('/status');
     agentOnline = true;
-    if (status.subnet && !localStorage.getItem('hns_subnet')) {
+    if (status.subnet && !storage.get('hns_subnet')) {
       dom.subnetInput.value = status.subnet;
     }
-    if (!scanning) setMode('live', { silent: true });
+    if (autoSwitch && !scanning) setMode('live', { silent: true, persist: false });
     updateModeUI();
     return true;
   } catch {
@@ -116,6 +185,23 @@ async function connectToAgent() {
     updateModeUI();
     return false;
   }
+}
+
+// Lightweight health check. Only runs while the agent is known to be online,
+// so an offline agent does not spam failed requests in the console.
+function startHealthChecks() {
+  if (healthTimer) clearInterval(healthTimer);
+  healthTimer = setInterval(async () => {
+    if (!agentOnline || scanning) return;
+    try {
+      await agentFetch('/status');
+    } catch {
+      agentOnline = false;
+      updateModeUI();
+      toast('Agent went offline - switched to Demo Mode.', 'error');
+      if (currentMode === 'live') setMode('demo', { silent: true });
+    }
+  }, 15000);
 }
 
 function agentLost() {
@@ -136,18 +222,25 @@ async function toggleMode() {
     setMode('demo');
     return;
   }
+  // Adopt any address the user typed before asking for Live Mode.
+  const typed = dom.agentUrl ? normalizeAgentUrl(dom.agentUrl.value) : agentUrl;
+  if (typed !== agentUrl) {
+    agentUrl = typed;
+    if (dom.agentUrl) dom.agentUrl.value = typed;
+  }
   // trying to go live - check agent first
-  const ok = await connectToAgent();
+  const ok = await connectToAgent({ autoSwitch: false });
   if (ok) {
+    storage.set('hns_agent_url', agentUrl);
     setMode('live');
   } else {
-    toast('Agent offline. Start it with:  py agent.py', 'error');
+    toast('No agent at ' + agentUrl + '. Start it with: py agent.py', 'error');
   }
 }
 
 function setMode(mode, opts = {}) {
   currentMode = mode;
-  localStorage.setItem('hns_mode', mode);
+  if (opts.persist !== false) storage.set('hns_mode', mode);
   if (!opts.silent) renderEmpty(); // never mix demo and live rows
   updateModeUI();
   if (!opts.silent) {
@@ -161,17 +254,27 @@ function updateModeUI() {
   // Badge + toggle button
   dom.modeBadge.textContent = live ? 'LIVE MODE' : 'DEMO MODE';
   dom.modeBadge.className = 'mode-badge ' + (live ? 'live' : 'demo');
+  dom.modeBadge.setAttribute('role', 'status');
+  dom.modeBadge.setAttribute('aria-live', 'polite');
   dom.modeBtn.textContent = live ? 'Switch to Demo' : 'Switch to Live';
+  dom.modeBtn.setAttribute('aria-pressed', live ? 'true' : 'false');
+  dom.modeBtn.setAttribute('aria-label', live ? 'Switch to Demo Mode' : 'Switch to Live Mode');
   dom.modeSwitcher.classList.toggle('live', live);
 
   // Info panels
   dom.demoInfo.style.display = live ? 'none' : 'block';
   dom.liveInfo.style.display = live ? 'block' : 'none';
 
-  // Connection status line
-  dom.connectionStatus.innerHTML = agentOnline
-    ? '<span style="color: var(--success);">Agent connected at ' + AGENT_URL + '</span>'
-    : '<span style="color: var(--warning);">Agent offline - Demo Mode. Start it with: <code>py agent.py</code></span>';
+  // Connection status line - always reports the real agent state
+  let statusHtml;
+  if (agentOnline) {
+    statusHtml = '<span style="color: var(--success);">Agent online at ' + escapeHtml(agentUrl) +
+      '</span> - ' + (live ? 'Live Mode active.' : 'Live Mode available, currently showing Demo data.');
+  } else {
+    statusHtml = '<span style="color: var(--warning);">Agent offline - Demo Mode only.</span> ' +
+      'Start it with <code>py agent.py</code> and the page will detect it.';
+  }
+  dom.connectionStatus.innerHTML = statusHtml;
 
   // Buttons
   dom.scanBtn.disabled = scanning;
@@ -185,12 +288,25 @@ function updateModeUI() {
 async function startScan() {
   if (scanning) return;
 
-  const subnet = dom.subnetInput.value.trim();
+  // Accept bare IPv4/IPv6 addresses too: add a sensible prefix if missing.
+  let subnet = normalizeSubnet(dom.subnetInput.value);
+
+  // Empty input: fall back to the agent's detected subnet, then a default.
+  if (!subnet && currentMode === 'live') {
+    try {
+      const status = await agentFetch('/status');
+      subnet = normalizeSubnet(status.subnet || '');
+    } catch { /* agentLost() handles the UI below */ }
+  }
+  if (!subnet) subnet = '192.168.1.0/24';
+
+  dom.subnetInput.value = subnet;
+
   if (!validateSubnet(subnet)) {
-    toast('Invalid subnet. Use CIDR, e.g. 192.168.1.0/24', 'error');
+    toast('Invalid subnet. Use CIDR, e.g. 192.168.1.0/24 or 2a00:f28:481:1f49::/64', 'error');
     return;
   }
-  localStorage.setItem('hns_subnet', subnet);
+  storage.set('hns_subnet', subnet);
 
   if (currentMode === 'demo') { startDemoScan(); return; }
   await startLiveScan(subnet);
@@ -223,7 +339,6 @@ async function startLiveScan(subnet) {
     agentLost();
   }
 }
-
 function pollForResults() {
   if (!scanning) return;
   pollCount += 1;
@@ -233,20 +348,21 @@ function pollForResults() {
     toast('Scan timed out - try Refresh in a moment.', 'error');
     return;
   }
-  setTimeout(async () => {
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(async () => {
     if (!scanning) return;
     try {
       const status = await agentFetch('/status');
       if (status.scanning) { pollForResults(); return; }
       const results = await agentFetch('/results');
-      renderLiveResults(results);
+      renderLiveResults(results, { addHistory: true });
       scanning = false;
       updateModeUI();
     } catch { agentLost(); }
   }, POLL_INTERVAL_MS);
 }
 
-function renderLiveResults(results) {
+function renderLiveResults(results, { addHistory = false } = {}) {
   const devices = (results.devices || []).map(d => ({
     ip: d.ip,
     mac: d.mac,
@@ -255,11 +371,15 @@ function renderLiveResults(results) {
     riskLevel: d.risk_level,
     riskDetails: d.risk_details,
     openPorts: d.open_ports || [],
+    status: 'Online',
     isDemo: false
   }));
   currentDevices = devices;
+  currentDuplicates = Array.isArray(results.duplicates) ? results.duplicates : [];
   renderDevices();
-  addHistoryEntry('live', devices.length, devices, results.subnet);
+  if (addHistory) {
+    addHistoryEntry('live', devices.length, devices, results.subnet);
+  }
   toast(devices.length
     ? `Live scan complete - ${devices.length} device(s) found.`
     : 'Live scan complete - no devices answered.', 'info');
@@ -274,7 +394,8 @@ function startDemoScan() {
     // Sample subset, clearly labelled DEMO
     const shuffled = [...DEMO_DEVICES].sort(() => 0.5 - Math.random());
     const picked = shuffled.slice(0, Math.max(2, Math.floor(Math.random() * DEMO_DEVICES.length) + 1));
-    currentDevices = picked.map(d => ({ ...d, isDemo: true }));
+    currentDevices = picked.map(d => ({ ...d, isDemo: true, status: 'Online' }));
+    currentDuplicates = [];
     renderDevices();
     addHistoryEntry('demo', currentDevices.length, currentDevices, dom.subnetInput.value);
     scanning = false;
@@ -285,6 +406,7 @@ function startDemoScan() {
 
 function stopScan() {
   if (!scanning) return;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   if (currentMode === 'live') {
     agentFetch('/stop').catch(() => {});
   }
@@ -313,10 +435,12 @@ async function refreshResults() {
 // ---------------------------------------------------------------
 function renderEmpty() {
   currentDevices = [];
+  currentDuplicates = [];
   dom.deviceBody.innerHTML = '';
   dom.noDevices.style.display = 'block';
   dom.devicesTable.style.display = 'none';
   dom.dataBanner.style.display = 'none';
+  if (dom.duplicateWarning) dom.duplicateWarning.style.display = 'none';
   dom.deviceCount.textContent = '0';
   dom.openPorts.textContent = '0';
   dom.riskCount.textContent = '0';
@@ -327,7 +451,7 @@ function renderEmpty() {
 function renderDevices() {
   dom.deviceBody.innerHTML = '';
   dom.noDevices.style.display = 'none';
-  dom.devicesTable.style.display = 'table';
+  dom.devicesTable.style.display = 'block';
 
   const demo = currentDevices.some(d => d.isDemo);
   dom.dataBanner.style.display = 'block';
@@ -335,6 +459,17 @@ function renderDevices() {
   dom.dataBanner.textContent = demo
     ? 'DEMO DATA - sample devices only. These are not real scan results.'
     : 'LIVE DATA - real scan results from the local agent.';
+
+  if (dom.duplicateWarning) {
+    if (!demo && currentDuplicates.length) {
+      dom.duplicateWarning.style.display = 'block';
+      dom.duplicateWarning.textContent = 'Duplicate IP address detected: ' +
+        currentDuplicates.map(d => `${d.ip} (${d.entries} ARP entries)`).join(', ') +
+        ' - possible address conflict.';
+    } else {
+      dom.duplicateWarning.style.display = 'none';
+    }
+  }
 
   let totalPorts = 0;
   let risky = 0;
@@ -347,7 +482,7 @@ function renderDevices() {
 
     const riskClass = d.riskLevel === 'High' ? 'high' : d.riskLevel === 'Medium' ? 'medium' : 'low';
     const portsHtml = d.openPorts.length
-      ? d.openPorts.map(p => `<span class="port-chip" title="${escapeHtml(getPortReason(p))}">${p}/${getServiceName(p)}</span>`).join(' ')
+      ? d.openPorts.map(p => `<span class="port-chip" title="${getPortReason(p)}">${p}/${getServiceName(p)}</span>`).join(' ')
       : '<span class="port-chip none">none detected</span>';
 
     const row = document.createElement('tr');
@@ -357,6 +492,7 @@ function renderDevices() {
       <td>${escapeHtml(d.mac || 'unavailable')}</td>
       <td>${escapeHtml(d.hostname || 'unknown')}</td>
       <td>${escapeHtml(d.vendor || 'Unknown')}</td>
+      <td><span class="status online">${escapeHtml(d.status || 'Online')}</span></td>
       <td><span class="risk ${riskClass}" title="${escapeHtml((d.riskDetails && d.riskDetails[0]) || getRiskReason(d.riskLevel))}">${d.riskLevel}</span></td>
       <td>${portsHtml}</td>`;
     dom.deviceBody.appendChild(row);
@@ -388,14 +524,13 @@ function addHistoryEntry(mode, count, devices, subnet) {
     subnet: subnet || dom.subnetInput.value
   });
   scanHistory = scanHistory.slice(0, 5);
-  localStorage.setItem('hns_scan_history', JSON.stringify(scanHistory));
+  storage.setJSON('hns_scan_history', scanHistory);
   renderHistory();
 }
 
 function loadHistory() {
-  try {
-    scanHistory = JSON.parse(localStorage.getItem('hns_scan_history') || '[]');
-  } catch { scanHistory = []; }
+  scanHistory = storage.getJSON('hns_scan_history', []);
+  if (!Array.isArray(scanHistory)) scanHistory = [];
   renderHistory();
 }
 
@@ -420,10 +555,10 @@ function exportCSV() {
     return;
   }
   const mode = currentDevices.some(d => d.isDemo) ? 'DEMO' : 'LIVE';
-  const header = 'IP Address,MAC Address,Hostname,Vendor,Risk Level,Open Ports,Scan Mode';
+  const header = 'IP Address,MAC Address,Hostname,Vendor,Status,Risk Level,Open Ports,Scan Mode';
   const rows = currentDevices.map(d => [
-    d.ip, d.mac, d.hostname, d.vendor, d.riskLevel,
-    d.openPorts.join('; '), mode
+    d.ip || '', d.mac || 'unavailable', d.hostname || 'unknown', d.vendor || 'Unknown',
+    d.status || 'Online', d.riskLevel || 'Low', (d.openPorts || []).join('; '), mode
   ].map(csvCell).join(','));
   const csv = [header, ...rows].join('\n');
 
@@ -447,16 +582,58 @@ function csvCell(value) {
 // ---------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------
+/**
+ * Normalise user input into CIDR notation.
+ * - trims whitespace
+ * - strips an IPv6 zone id (fe80::1%12 -> fe80::1)
+ * - adds /24 for bare IPv4 and /64 for bare IPv6
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizeSubnet(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  s = s.replace(/%[0-9a-zA-Z]+$/, '');   // drop IPv6 zone id
+  if (s.includes('/')) return s;
+  return s + (s.includes(':') ? '/64' : '/24');
+}
+
+/**
+ * Validate subnet CIDR notation (IPv4 or IPv6)
+ * @param {string} subnet - Subnet to validate
+ * @returns {boolean} - Whether valid
+ */
 function validateSubnet(subnet) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(subnet || '');
-  if (!m) return false;
-  const octets = [m[1], m[2], m[3], m[4]].map(Number);
-  const prefix = Number(m[5]);
-  if (octets.some(o => o > 255) || prefix > 32) return false;
-  const [a, b] = octets;
-  return (a === 10) || (a === 172 && b >= 16 && b <= 31) ||
-         (a === 192 && b === 168) || a === 127 ||
-         (a === 169 && b === 254);
+  const s = normalizeSubnet(subnet);
+  if (!s) return false;
+
+  const ipv4Pattern = /^(\d{1,3}\.){3}\d{1,3}\/(\d{1,2})$/;
+  const ipv6Pattern = /^[0-9a-fA-F:]+\/(\d{1,3})$/;
+
+  if (ipv4Pattern.test(s)) {
+    const parts = s.split('/');
+    const octets = parts[0].split('.').map(o => parseInt(o, 10));
+    const prefixNum = parseInt(parts[1], 10);
+    if (octets.some(o => o > 255) || prefixNum > 32) return false;
+    const [a, b] = octets;
+    return (a === 10) || (a === 172 && b >= 16 && b <= 31) ||
+           (a === 192 && b === 168) || a === 127 ||
+           (a === 169 && b === 254);
+  }
+
+  if (ipv6Pattern.test(s)) {
+    const [addr, prefix] = s.split('/');
+    // Basic IPv6 shape check: 2-8 groups, at most one '::'
+    if ((addr.match(/::/g) || []).length > 1) return false;
+    if (!addr.includes(':')) return false;
+    const groups = addr.split(':').filter(Boolean);
+    if (groups.length > 8) return false;
+    if (groups.some(g => !/^[0-9a-fA-F]{1,4}$/.test(g))) return false;
+    const prefixNum = parseInt(prefix, 10);
+    return prefixNum > 0 && prefixNum <= 128;
+  }
+
+  return false;
 }
 
 // ---------------------------------------------------------------
@@ -504,3 +681,7 @@ function toast(message, kind = 'info') {
 
 // Exposed for inline handlers in index.html
 window.validateSubnet = validateSubnet;
+
+// ============================================================
+// END OF SCRIPT.js
+// ============================================================

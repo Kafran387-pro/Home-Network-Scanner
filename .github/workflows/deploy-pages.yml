@@ -26,12 +26,17 @@ jobs:
           echo "Checking JS file..."
           ls -la js/script.js
 
+      - name: Prepare static site
+        run: |
+          mkdir -p _site
+          cp index.html _site/
+          cp -r css js images _site/
+
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: .
+          publish_dir: ./_site
           keep_files: false
-          file_glob: true
           user_name: "Kafran387-pro"
           user_email: "kafran387@gmail.com"

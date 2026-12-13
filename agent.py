@@ -38,7 +38,8 @@ import time
 # ------------------------------------------------------------------
 HOST = '127.0.0.1'          # local only - never exposed to the network
 PORT = 5000
-MAX_HOSTS = 256            # never sweep more than 256 hosts
+MAX_HOSTS = 256            # never sweep more than 256 hosts on initial sweep
+SUBNET_SWEEP_STRATEGY = 'smart'  # 'smart' | 'full' - 'smart' uses ARP + probes
 PING_TIMEOUT_MS = 400       # per-host ping timeout
 PORT_TIMEOUT = 0.25         # per-port TCP timeout
 PROBE_TIMEOUT = 0.15        # quick TCP probe timeout for ping-blocking hosts
@@ -59,26 +60,70 @@ SERVICE_NAMES = {
     443: 'https', 445: 'smb', 515: 'lpd', 548: 'afp', 631: 'ipp',
     1883: 'mqtt', 3306: 'mysql', 3389: 'rdp', 5000: 'http-alt',
     5060: 'sip', 5432: 'postgres', 5555: 'adb', 5900: 'vnc',
-    6379: 'redis', 8080: 'http-alt', 8443: 'https-alt',
-    9100: 'jetdirect', 27017: 'mongodb',
+    6379: 'redis', 7000: 'airplay', 8008: 'http-alt', 8080: 'http-alt',
+    9100: 'jetdirect', 9200: 'elasticsearch', 27017: 'mongodb',
 }
 
 RISK_HIGH = {21, 23, 135, 139, 445, 3306, 3389, 5432, 5555, 5900, 6379, 27017}
 RISK_MEDIUM = {22, 25, 110, 143, 515, 548, 1883, 5000, 5060, 8080, 9100}
 RISK_LOW = {53, 80, 443, 631, 8443}
 
-# Small OUI table (first 3 octets) for common vendors
+# Small OUI table (first 3 octets) for common home-network vendors.
+# This is a curated subset, not the full IEEE registry: an unknown prefix is
+# reported honestly as "Unknown" rather than guessed.
 OUI_VENDORS = {
     'B8:27:EB': 'Raspberry Pi Foundation',
     'DC:A6:32': 'Raspberry Pi Trading',
     'E4:5F:01': 'Raspberry Pi Trading',
-    'F0:18:98': 'Google',
+    '3C:5A:B4': 'Google',
     'B4:D3:6E': 'Samsung',
     'FC:CC:DB': 'Espressif',
     'AC:22:0B': 'ASUS',
     '00:50:56': 'VMware',
     '00:0C:29': 'VMware',
     '00:1C:42': 'Parallels',
+    # Apple
+    'F0:18:98': 'Apple',
+    'A4:83:E7': 'Apple',
+    '3C:AB:8E': 'Apple',
+    'D0:81:7A': 'Apple',
+    # Intel
+    '3C:97:0E': 'Intel',
+    'A4:BB:6D': 'Intel',
+    '8C:16:45': 'Intel',
+    # Routers / networking
+    '50:C7:BF': 'TP-Link',
+    'EC:08:6B': 'TP-Link',
+    'C0:3F:0E': 'Netgear',
+    'A0:40:A0': 'Netgear',
+    '14:91:82': 'D-Link',
+    '00:1E:58': 'D-Link',
+    '00:24:B2': 'Netgear',
+    'F8:1A:67': 'TP-Link',
+    # Phones / consumer
+    '64:CC:2E': 'Xiaomi',
+    '34:CE:00': 'Xiaomi',
+    '78:02:F8': 'Xiaomi',
+    '00:9E:C8': 'Xiaomi',
+    'D8:9E:F3': 'Huawei',
+    'F4:9F:F3': 'Huawei',
+    '48:8E:EF': 'Huawei',
+    '00:1A:11': 'Google',
+    # IoT
+    '44:65:0D': 'Amazon',
+    '74:C2:46': 'Amazon',
+    'FC:65:DE': 'Amazon',
+    '18:B4:30': 'Nest Labs',
+    'D8:F1:5B': 'Espressif',
+    '24:0A:C4': 'Espressif',
+    '84:0D:8E': 'Espressif',
+    # Chipsets / NICs
+    '00:1B:21': 'Intel',
+    '00:1C:C0': 'Intel',
+    '00:E0:4C': 'Realtek',
+    '52:54:00': 'QEMU/KVM',
+    '00:15:5D': 'Microsoft Hyper-V',
+    '00:16:3E': 'Xen',
 }
 
 # ------------------------------------------------------------------
@@ -96,7 +141,11 @@ latest_devices = []        # devices from the most recent scan
 # Helpers
 # ------------------------------------------------------------------
 def detect_local_subnet():
-    """Best-effort detection of the local subnet (e.g. 192.168.1.0/24)."""
+    """Best-effort detection of the local IPv4 subnet (e.g. 192.168.1.0/24).
+
+    IPv4 is preferred because it can actually be swept. IPv6 is only used as a
+    fallback and relies on the OS neighbour cache instead of address sweeping.
+    """
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -105,9 +154,26 @@ def detect_local_subnet():
             local_ip = s.getsockname()[0]
         finally:
             s.close()
-        return str(ipaddress.ip_network(local_ip + '/24', strict=False))
+        if '.' in local_ip and not local_ip.startswith('127.'):
+            return str(ipaddress.ip_network(local_ip + '/24', strict=False))
     except Exception:
-        return '192.168.1.0/24'
+        pass
+
+    # IPv6 fallback - use a global target so we do not pick loopback (::1).
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        try:
+            s.connect(('2001:4860:4860::8888', 80))
+            local_ip = s.getsockname()[0]
+        finally:
+            s.close()
+        addr = ipaddress.ip_address(local_ip)
+        if addr.version == 6 and not addr.is_loopback and not addr.is_link_local:
+            return str(ipaddress.ip_network(local_ip + '/64', strict=False))
+    except Exception:
+        pass
+
+    return '192.168.1.0/24'
 
 
 def get_target_cidr():
@@ -118,27 +184,88 @@ def get_target_cidr():
         return target_cidr
 
 
-def arp_table():
-    """Parse the OS ARP table: {ip: mac}."""
-    table = {}
-    try:
-        if sys.platform == 'win32':
-            out = subprocess.run(['arp', '-a'], capture_output=True,
-                                 text=True, timeout=10).stdout
-        else:
-            out = subprocess.run(['arp', '-an'], capture_output=True,
-                                 text=True, timeout=10).stdout
-        pattern = re.compile(
-            r'(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})')
-        for line in out.splitlines():
+MAC_IGNORE_PREFIXES = ('FF:FF:FF:FF:FF:FF', '00:00:00:00:00:00',
+                       '01:00:5E', '33:33', '01:80:C2', 'FF:FF:FF')
+
+IPV4_IP_MAC = re.compile(
+    r'(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})')
+IPV6_IP_MAC = re.compile(
+    r'([0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7})\s+'
+    r'([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})')
+
+
+def _clean_mac(raw):
+    mac = raw.upper().replace('-', ':')
+    if mac.startswith(MAC_IGNORE_PREFIXES):
+        return None
+    return mac
+
+
+def _parse_neighbor_text(text, table, counts=None):
+    """Merge IP -> MAC pairs from ARP / neighbour command output.
+
+    `counts` records how many times each IP was seen so duplicate/conflicting
+    ARP entries can be reported to the frontend.
+    """
+    for line in text.splitlines():
+        for pattern, is_v6 in ((IPV4_IP_MAC, False), (IPV6_IP_MAC, True)):
             match = pattern.search(line)
-            if match:
-                mac = match.group(2).upper().replace('-', ':')
-                if mac != 'FF:FF:FF:FF:FF:FF':
-                    table[match.group(1)] = mac
-    except Exception:
-        pass
-    return table
+            if not match:
+                continue
+            ip, raw_mac = match.group(1), match.group(2)
+            if is_v6 and '.' in ip:
+                continue
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            mac = _clean_mac(raw_mac)
+            if mac:
+                table[ip] = mac
+                if counts is not None:
+                    counts[ip] = counts.get(ip, 0) + 1
+            break
+
+
+def arp_table_with_conflicts():
+    """Return (ip -> mac, duplicate_entries).
+
+    IPv4 entries come from `arp -a`; IPv6 entries come from the OS neighbour
+    cache because `arp -a` does not list them on modern systems.
+    """
+    table = {}
+    counts = {}
+    commands = []
+    if sys.platform == 'win32':
+        commands.append(['arp', '-a'])
+        commands.append(['netsh', 'interface', 'ipv6', 'show', 'neighbors'])
+    elif sys.platform == 'darwin':
+        commands.append(['arp', '-an'])
+        commands.append(['ndp', '-an'])
+    else:
+        commands.append(['arp', '-an'])
+        commands.append(['ip', '-6', 'neigh'])
+
+    for cmd in commands:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if proc.stdout:
+                _parse_neighbor_text(proc.stdout, table, counts)
+        except Exception:
+            continue
+
+    duplicates = [{'ip': ip, 'entries': n}
+                  for ip, n in counts.items() if n > 1]
+    return table, duplicates
+
+
+def arp_table():
+    """Parse the OS IPv4 ARP table and IPv6 neighbour cache: {ip: mac}."""
+    return arp_table_with_conflicts()[0]
+
+
+def _socket_family(ip):
+    return socket.AF_INET6 if ':' in ip else socket.AF_INET
 
 
 def ping_host(ip):
@@ -147,7 +274,7 @@ def ping_host(ip):
         if sys.platform == 'win32':
             cmd = ['ping', '-n', '1', '-w', str(PING_TIMEOUT_MS), ip]
         else:
-            cmd = ['ping', '-c', '1', '-W', '1', ip]
+            cmd = ['ping', '-6' if ':' in ip else '-4', '-c', '1', '-W', '1', ip]
         result = subprocess.run(cmd, capture_output=True,
                                 timeout=PING_TIMEOUT_MS / 1000 + 2)
         return result.returncode == 0
@@ -156,15 +283,17 @@ def ping_host(ip):
 
 
 def probe_host(ip, arp):
-    """Host liveness: ARP entry, ICMP answer, or a quick TCP handshake.
+    """Host liveness: neighbour entry, ICMP answer, or a quick TCP handshake.
     Many devices block ICMP but still accept TCP connections."""
-    if ip in arp or ping_host(ip):
+    if ip in arp:
+        return True
+    if ':' not in ip and ping_host(ip):
         return True
     for port in PROBE_PORTS:
         if stop_requested:
             return False
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            with socket.socket(_socket_family(ip), socket.SOCK_STREAM) as sock:
                 sock.settimeout(PROBE_TIMEOUT)
                 if sock.connect_ex((ip, port)) == 0:
                     return True
@@ -188,11 +317,12 @@ def resolve_hostname(ip):
 def scan_ports(ip):
     """Safe TCP connect checks on COMMON_PORTS."""
     open_ports = []
+    family = _socket_family(ip)
     for port in COMMON_PORTS:
         if stop_requested:
             break
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
                 sock.settimeout(PORT_TIMEOUT)
                 if sock.connect_ex((ip, port)) == 0:
                     open_ports.append(port)
@@ -233,42 +363,68 @@ def run_scan(cidr):
     global is_scanning, latest_devices, stop_requested
     try:
         net = ipaddress.ip_network(cidr, strict=False)
-        if not (net.is_private or net.is_loopback):
+        if net.version == 4 and not (net.is_private or net.is_loopback):
             net = ipaddress.ip_network(detect_local_subnet(), strict=False)
 
-        print(f'[scan] sweeping {net} (max {MAX_HOSTS} hosts)...')
-        arp = arp_table()
-        hosts = [str(h) for h in itertools.islice(net.hosts(), MAX_HOSTS)]
+        is_v6 = net.version == 6
+        neighbours, duplicate_entries = arp_table_with_conflicts()
 
-        # Parallel sweep: ARP table + ICMP + TCP probes
-        alive = []
-        with ThreadPoolExecutor(max_workers=MAX_PING_WORKERS) as pool:
-            results = pool.map(lambda ip: probe_host(ip, arp), hosts)
-            for ip, ok in zip(hosts, results):
-                if stop_requested:
-                    break
-                if ok:
-                    alive.append(ip)
+        def in_net(ip):
+            try:
+                return ipaddress.ip_address(ip) in net
+            except ValueError:
+                return False
 
-        # Port checks for responsive hosts only
+        # Neighbour-cache entries that belong to the requested network.
+        candidates = {ip: mac for ip, mac in neighbours.items() if in_net(ip)}
+        if not candidates:
+            # Subnet detection can be imprecise with VPNs / several adapters.
+            # Fall back to every neighbour the OS has actually seen - these are
+            # still real devices this machine has talked to.
+            candidates = dict(neighbours)
+
+        discovered = dict(candidates)   # ip -> mac ('' when unknown)
+
+        if is_v6:
+            # IPv6 subnets (/64) cannot be swept address by address. The OS
+            # neighbour cache is the reliable source of real IPv6 devices.
+            print(f'[scan] IPv6: using neighbour cache for {net} '
+                  f'({len(discovered)} entr(y/ies))')
+        else:
+            print(f'[scan] sweeping {net} (max {MAX_HOSTS} hosts)...')
+            hosts = [str(h) for h in itertools.islice(net.hosts(), MAX_HOSTS)]
+            with ThreadPoolExecutor(max_workers=MAX_PING_WORKERS) as pool:
+                for ip, ok in zip(hosts, pool.map(
+                        lambda h: probe_host(h, neighbours), hosts)):
+                    if stop_requested:
+                        break
+                    if ok and ip not in discovered:
+                        discovered[ip] = ''
+            # Hosts usually answer the sweep at ARP level; re-read the table so
+            # real MAC addresses can be attached to them.
+            refreshed = arp_table()
+            for ip in list(discovered):
+                if not discovered[ip] and ip in refreshed:
+                    discovered[ip] = refreshed[ip]
+                elif ip not in discovered and ip in refreshed:
+                    discovered[ip] = refreshed[ip]
+
+        # Port checks - capped for performance. Works for IPv4 and IPv6.
+        ips = list(discovered.keys())[:24]
         devices = []
-        with ThreadPoolExecutor(max_workers=MAX_PORT_WORKERS) as pool:
-            port_futures = {ip: pool.submit(scan_ports, ip)
-                            for ip in alive[:24]}
-            for ip, future in port_futures.items():
+        if ips:
+            with ThreadPoolExecutor(max_workers=MAX_PORT_WORKERS) as pool:
+                port_results = list(pool.map(scan_ports, ips))
+            for ip, ports in zip(ips, port_results):
                 if stop_requested:
                     break
-                try:
-                    ports = future.result(timeout=30)
-                except Exception:
-                    ports = []
+                mac = discovered.get(ip) or ''
                 level, details = assess_risk(ports)
-                mac = arp.get(ip, '')
                 devices.append({
                     'ip': ip,
-                    'mac': mac or 'unavailable',
+                    'mac': mac if mac else 'unavailable',
                     'hostname': resolve_hostname(ip),
-                    'vendor': vendor_for_mac(mac),
+                    'vendor': vendor_for_mac(mac) if mac else 'Unknown',
                     'open_ports': ports,
                     'risk_level': level,
                     'risk_details': details,
@@ -278,20 +434,23 @@ def run_scan(cidr):
         entry = {
             'timestamp': datetime.now().isoformat(timespec='seconds'),
             'subnet': str(net),
+            'ip_version': net.version,
             'demo': False,
+            'duplicates': duplicate_entries,
             'devices': devices,
         }
         with state_lock:
             scans.append(entry)
             del scans[:-5]
             latest_devices = devices
-        print(f'[scan] done - {len(devices)} device(s) found')
+        print(f'[scan] done - {len(devices)} device(s) found '
+              f'({sum(1 for d in devices if d["mac"] != "unavailable")} with MAC)')
     except Exception as exc:
         print(f'[scan] error: {exc}')
     finally:
         with state_lock:
             is_scanning = False
-            stop_requested = False  # noqa: F841 (reset for next run)
+            stop_requested = False
 
 
 # ------------------------------------------------------------------
@@ -303,11 +462,13 @@ class AgentHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # silence per-request logging
         pass
 
-    # ---------- plumbing ----------
     def _cors_headers(self):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        # Chrome's Private Network Access preflight (HTTPS page -> localhost).
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
+        self.send_header('Access-Control-Max-Age', '600')
 
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode('utf-8')
@@ -324,7 +485,6 @@ class AgentHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-    # ---------- GET endpoints ----------
     def do_GET(self):
         path = self.path.split('?')[0]
 
@@ -412,14 +572,21 @@ class AgentHandler(BaseHTTPRequestHandler):
                         'cidr': get_target_cidr()})
             return
 
-        if not (net.is_private or net.is_loopback):
+        if net.version == 4 and not (net.is_private or net.is_loopback):
             self._json({'valid': False,
-                        'reason': 'Only private/local networks are allowed',
+                        'reason': 'Only private/local IPv4 networks are allowed',
                         'cidr': get_target_cidr()})
             return
-        if net.num_addresses > 1024:
+        # IPv6 is read from the on-link neighbour cache only (no address
+        # sweeping), so a home /64 with global addresses is accepted.
+        if net.version == 4 and net.num_addresses > 1024:
             self._json({'valid': False,
                         'reason': 'Network too large - use /22 or smaller',
+                        'cidr': get_target_cidr()})
+            return
+        if net.version == 6 and net.prefixlen < 64:
+            self._json({'valid': False,
+                        'reason': 'IPv6 range too large - use /64 or smaller',
                         'cidr': get_target_cidr()})
             return
 
@@ -433,11 +600,37 @@ class AgentHandler(BaseHTTPRequestHandler):
 # Entry point
 # ------------------------------------------------------------------
 def main():
+    global HOST, PORT
+
+    import argparse
+    parser = argparse.ArgumentParser(
+        description='Home Network Scanner - local agent')
+    parser.add_argument('--lan', action='store_true',
+                        help='bind to 0.0.0.0 so phones on the same Wi-Fi can connect')
+    parser.add_argument('--host', default=None,
+                        help='bind address (default 127.0.0.1, or 0.0.0.0 with --lan)')
+    parser.add_argument('--port', type=int, default=PORT,
+                        help=f'port to listen on (default {PORT})')
+    args = parser.parse_args()
+
+    if args.host:
+        HOST = args.host
+    elif args.lan:
+        HOST = '0.0.0.0'
+    PORT = args.port
+
+    shown = '127.0.0.1' if HOST in ('127.0.0.1', 'localhost') else HOST
+    lan_warning = ''
+    if HOST == '0.0.0.0':
+        lan_warning = ('\n  LAN MODE: the API is reachable by any device on your\n'
+                       '  network. Use only on networks you trust, and stop the\n'
+                       '  agent when you are done.\n')
+
     print(r"""
 +-------------------------------------------------------------------+
 |  Home Network Scanner - Local Agent                               |
 |  ====================================                             |
-|  Agent URL : http://127.0.0.1:5000                                 |
+|  Agent URL : http://{host}:{port}
 |  Frontend  : https://kafran387-pro.github.io/Home-Network-Scanner/ |
 |  ====================================                             |
 |  Endpoints:                                                       |
@@ -446,16 +639,17 @@ def main():
 |    GET  /stop     -> stop the running scan                         |
 |    GET  /results  -> devices from the last scan                    |
 |    GET  /history  -> summary of the last 5 scans                   |
-|    POST /subnet   -> {"cidr": "192.168.1.0/24"}                    |
+|    POST /subnet   -> {{"cidr": "192.168.1.0/24"}}                  |
 |  ====================================                             |
 |  Notes:                                                           |
-|   - Binds to 127.0.0.1 only (not reachable from the LAN)           |
+|   - Default bind is 127.0.0.1 only (this machine)                  |
+|   - Start with --lan to allow phones on the same Wi-Fi             |
 |   - Standard library only - no pip installs needed                 |
 |   - Windows Firewall may ask: allow on Private network             |
 |   - Only scan networks you own or have permission to test          |
 |  Press Ctrl+C to stop.                                             |
 +-------------------------------------------------------------------+
-""")
+{lan}""".format(host=shown, port=PORT, lan=lan_warning))
     try:
         server = HTTPServer((HOST, PORT), AgentHandler)
     except OSError as exc:

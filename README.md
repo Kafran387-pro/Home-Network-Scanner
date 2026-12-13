@@ -1,8 +1,73 @@
 # Home Network Scanner
 
-A Python-based cybersecurity tool to scan and monitor the devices connected to your home network: which hosts are online, who they are, what they expose, and what changed since the last scan. It ships with a dark web dashboard and a command-line interface.
+A static, mobile-friendly network scanner dashboard for GitHub Pages, with an optional local Python agent for **real** device discovery.
 
 > Only scan networks you own or have explicit permission to test.
+
+## Static site + local agent (current setup)
+
+The website is plain HTML/CSS/JS and is served from GitHub Pages. Browsers cannot perform ARP sweeps or raw scans, so real results come from a small Python agent you run on your own computer.
+
+- **Demo Mode** - sample devices, always labelled `DEMO`. Works with no agent and no install.
+- **Live Mode** - real IP / MAC / hostname / vendor / port data from the local agent.
+- The two modes never mix: switching modes clears the table, and every result is tagged `LIVE` or `DEMO` in the banner, history and CSV export.
+
+### Start the agent
+
+```powershell
+cd Home-Network-Scanner
+py -u agent.py
+```
+
+The agent listens on `http://127.0.0.1:5000` (this machine only) and needs no pip packages.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /status` | agent + scan status, detected subnet |
+| `GET /scan` | start a scan |
+| `GET /stop` | stop the running scan |
+| `GET /results` | devices from the last scan (IPv4 + IPv6 neighbour cache) |
+| `GET /history` | summary of the last 5 scans |
+| `POST /subnet` | `{"cidr": "192.168.1.0/24"}` |
+
+### Open the site
+
+- Hosted: <https://kafran387-pro.github.io/Home-Network-Scanner/>
+- Local: open `index.html` directly, or run `py -m http.server 8080` and visit `http://127.0.0.1:8080/`.
+
+The page probes the agent on load. If it answers, Live Mode is enabled automatically; otherwise the page stays in Demo Mode and shows exactly why.
+
+### Live Mode on a phone
+
+`127.0.0.1` on a phone means the phone itself, so phones must use your computer's LAN address. Start the agent so it accepts LAN connections:
+
+```powershell
+py -u agent.py --lan
+```
+
+Then, in the page's **Live Mode** panel, set the agent address to `http://<your-pc-ip>:5000` (for example `http://192.168.1.10:5000`) and press **Connect**. Allow the agent through the Windows firewall on a private network. Anyone on the same network can reach the agent while `--lan` is active, so stop it when you are done.
+
+### What the dashboard shows
+
+| Column | Meaning |
+| --- | --- |
+| IP Address | real address from the OS ARP / IPv6 neighbour cache (Live) |
+| MAC Address | hardware address for devices on the same L2 segment; `unavailable` when the cache has no entry (explained in the UI) |
+| Hostname | reverse-DNS name, or `unknown` |
+| Vendor | offline OUI lookup; `Unknown` when the prefix is not in the bundled table |
+| Status | Online for discovered devices |
+| Risk | exposure from open TCP ports, not proof of compromise |
+| Open Ports | safe `connect()` checks on common ports |
+
+IPv4 subnets are ping/TCP-swept. IPv6 discovery reads the on-link neighbour cache (a `/64` cannot be swept address by address), so enter your IPv6 prefix such as `2a00:f28:481:1f49::/64`. Bare addresses are accepted and get `/24` or `/64` appended automatically.
+
+Duplicate IP entries in the ARP table are reported as a possible address conflict.
+
+---
+
+## Legacy Flask dashboard / CLI
+
+The rest of this README documents the original Flask + CLI implementation that still lives in `app.py`, `scanner.py` and `hns/`. It is not required for the static site above.
 
 ## Features
 

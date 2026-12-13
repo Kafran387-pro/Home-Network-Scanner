@@ -34,6 +34,7 @@
 }
 html {
   scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
 }
 body {
   font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -42,7 +43,10 @@ body {
   min-height: 100vh;
   line-height: 1.6;
   font-size: 16px;              /* base - 18px via @media */
+  max-width: 100%;
+  overflow-x: hidden;
 }
+button { touch-action: manipulation; }
 h1, h2, h3, h4 { margin: 0 0 0.5rem; color: var(--accent); }
 h2 { font-size: clamp(2rem, 5vw, 32px); }       /* responsive headings */
 h3 { font-size: clamp(1.5rem, 4vw, 22px); }
@@ -73,7 +77,16 @@ a:hover { color: var(--accent-hover); }
 .logo { display: flex; align-items: center; gap: 0.5rem; }
 .logo span { font-weight: 700; font-size: clamp(1.25rem, 4vw, 1.5rem); color: var(--text); }
 
-nav { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: center; }
+nav ul {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+nav li { list-style: none; }
 nav a {
   color: var(--text-secondary);
   text-decoration: none;
@@ -111,7 +124,8 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   background: var(--success);
   color: #05230F;
   border: none;
-  padding: clamp(8px 16px, 4vw 12px, 12px 20px);
+  padding: clamp(10px, 2vw, 14px) clamp(14px, 3vw, 20px);
+  min-height: 44px;
   border-radius: var(--radius);
   font-size: clamp(14px, 4vw, 16px);
   font-weight: 600;
@@ -124,9 +138,19 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
 .mode-switcher.live .mode-btn { background: var(--warning); color: #1F0D00; }
 
 /* ============================================================
+   Layout
+   ============================================================ */
+.container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: clamp(1rem, 3vw, 2rem) clamp(0.75rem, 3vw, 1.5rem) 0;
+}
+.hero { width: 100%; }
+
+/* ============================================================
    Hero / Scan Section - mobile-first
    ============================================================ */
-.hero-content { max-width: 100%; padding: 0 1rem; }
+.hero-content { max-width: 100%; padding: 0; }
 .scan-section {
   background: var(--card);
   border: 1px solid var(--border);
@@ -165,7 +189,8 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   background: var(--success);
   color: #05230F;
   border: none;
-  padding: clamp(12px 24px, 4vw 24px, 14px 28px);
+  padding: clamp(12px, 3vw, 16px) clamp(20px, 4vw, 28px);
+  min-height: 48px;
   border-radius: var(--radius);
   font-weight: 700;
   font-size: clamp(14px, 4vw, 18px);
@@ -183,7 +208,8 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   background: var(--danger);
   color: #fff;
   border: none;
-  padding: clamp(12px 24px, 4vw 24px, 14px 20px);
+  padding: clamp(12px, 3vw, 16px) clamp(18px, 4vw, 24px);
+  min-height: 48px;
   border-radius: var(--radius);
   font-weight: 600;
   font-size: clamp(14px, 4vw, 16px);
@@ -197,7 +223,8 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   background: transparent;
   color: var(--text);
   border: 1px solid var(--border);
-  padding: clamp(12px 24px, 4vw 24px, 14px 20px);
+  padding: clamp(12px, 3vw, 16px) clamp(18px, 4vw, 24px);
+  min-height: 48px;
   border-radius: var(--radius);
   font-weight: 600;
   font-size: clamp(14px, 4vw, 16px);
@@ -228,11 +255,30 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
 .mode-info p { color: var(--text-secondary); font-size: clamp(13px, 3vw, 15px); margin-bottom: 0.25rem; }
 .mode-info .mode-details { color: var(--text-secondary); font-size: clamp(12px, 3vw, 14px); }
 
+.field-label {
+  display: block;
+  margin-top: 0.75rem;
+  margin-bottom: 0.25rem;
+  color: var(--text-secondary);
+  font-size: clamp(12px, 3vw, 13px);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.agent-url-row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+.agent-url-input { flex: 1 1 220px; }
+.agent-url-row .refresh-btn { width: auto; }
+
 /* ============================================================
    Data Banner (DEMO / LIVE indicator)
    ============================================================ */
 .data-banner {
-  padding: clamp(8px 12px, 2vw 4vw, 10px 16px);
+  padding: clamp(8px, 2vw, 10px) clamp(12px, 3vw, 16px);
   border-radius: var(--radius);
   font-weight: 700;
   font-size: clamp(13px, 3vw, 16px);
@@ -241,6 +287,17 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
 }
 .data-banner.demo { background: rgba(249, 115, 22, 0.15); color: var(--warning); border: 1px solid rgba(249, 115, 22, 0.5); }
 .data-banner.live { background: rgba(34, 197, 94, 0.15); color: var(--success); border: 1px solid rgba(34, 197, 94, 0.5); }
+
+.duplicate-warning {
+  padding: clamp(8px, 2vw, 10px) clamp(12px, 3vw, 16px);
+  border-radius: var(--radius);
+  border: 1px solid rgba(255, 71, 87, 0.5);
+  background: rgba(255, 71, 87, 0.12);
+  color: var(--danger);
+  font-size: clamp(12px, 3vw, 14px);
+  font-weight: 600;
+  margin-bottom: clamp(0.5rem, 2vw, 1rem);
+}
 
 /* ============================================================
    Stats Grid - responsive
@@ -268,11 +325,16 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
    ============================================================ */
 .devices-section,
 .risk-section,
-.export-section { max-width: 100%; padding: clamp(1rem, 4vw, 2rem) 1rem; }
+.export-section {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: clamp(1rem, 4vw, 2rem) clamp(0.75rem, 3vw, 1.5rem);
+  scroll-margin-top: 90px; /* keep headings clear of the sticky navbar */
+}
 .no-devices { text-align: center; color: var(--text-secondary); padding: 2rem; font-size: clamp(14px, 4vw, 16px); }
 
-.devices-table { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
-.devices-table table { width: 100%; border-collapse: collapse; min-width: 100%; }
+.devices-table { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); -webkit-overflow-scrolling: touch; }
+.devices-table table { width: 100%; border-collapse: collapse; }
 .devices-table th,
 .devices-table td {
   padding: clamp(0.6rem, 2vw, 0.8rem);
@@ -330,6 +392,16 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
 .risk.low, .risk-badge.low { background: rgba(34, 197, 94, 0.15); color: var(--success); }
 .risk-badge.clean { background: rgba(56, 189, 248, 0.15); color: var(--info); }
 
+.status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: clamp(11px, 2vw, 12px);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.status.online { background: rgba(34, 197, 94, 0.15); color: var(--success); }
+
 /* ============================================================
    Risk Assessment
    ============================================================ */
@@ -355,7 +427,8 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   background: var(--success);
   color: #05230F;
   border: none;
-  padding: clamp(12px 24px, 4vw 24px, 14px 20px);
+  padding: clamp(12px, 3vw, 16px) clamp(18px, 4vw, 24px);
+  min-height: 48px;
   border-radius: var(--radius);
   font-weight: 700;
   font-size: clamp(14px, 4vw, 18px);
@@ -369,6 +442,55 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
 .btn-export:disabled { background: var(--muted); cursor: not-allowed; opacity: 0.6; }
 .export-note { color: var(--text-secondary); font-size: clamp(12px, 3vw, 14px); }
 .export-note.small { font-size: 12px; color: var(--muted); }
+
+/* ============================================================
+   Connection status + scan history
+   ============================================================ */
+.connection-status {
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card-secondary);
+  color: var(--text-secondary);
+  font-size: clamp(13px, 3vw, 14px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.connection-status code {
+  background: rgba(148, 163, 184, 0.15);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.95em;
+}
+
+.scan-history {
+  margin: 0 0 clamp(1rem, 3vw, 2rem);
+  padding: clamp(0.75rem, 3vw, 1rem);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.history-empty { margin: 0; color: var(--muted); font-size: clamp(13px, 3vw, 14px); }
+.history-item {
+  margin: 0 0 0.4rem;
+  font-size: clamp(12px, 3vw, 14px);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.history-item:last-child { margin-bottom: 0; }
+.history-mode {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.history-mode.live { color: var(--success); border: 1px solid var(--success); }
+.history-mode.demo { color: var(--warning); border: 1px solid var(--warning); }
 
 /* ============================================================
    Footer
@@ -412,6 +534,10 @@ button:focus-visible, a:focus-visible, input:focus-visible {
 /* ============================================================
    Mobile & Small Screens
    ============================================================ */
+@media (max-width: 900px) {
+  .devices-table table { min-width: 680px; }
+}
+
 @media (max-width: 720px) {
   body { font-size: 16px; } /* preserve base */
   .navbar-inner { flex-direction: column; align-items: center; text-align: center; }
@@ -421,7 +547,7 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   h2 { font-size: clamp(22px, 8vw, 26px); }
   .scan-section { padding: clamp(1rem, 4vw, 1.25rem); }
   .input-group { flex-direction: column; }
-  .subnet-input { width: 100%; }
+  .subnet-input { width: 100%; font-size: 16px; } /* 16px stops iOS zoom-on-focus */
   .button-group { flex-direction: column; }
   .scan-btn, .stop-btn, .refresh-btn { width: 100%; }
   .stat-value { font-size: clamp(18px, 5vw, 26px); }
@@ -429,13 +555,14 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   .export-actions { flex-direction: column; align-items: stretch; }
   .btn-export { width: 100%; }
   .toast { left: 16px; right: 16px; max-width: none; }
+  .devices-table table { min-width: 680px; }
 }
 
 @media (max-width: 480px) {
   .mode-badge { font-size: 12px; padding: 4px 8px; }
-  .mode-btn { padding: 6px 12px; font-size: 12px; }
-  .scan-btn { padding: 10px 16px; font-size: 14px; }
-  .stop-btn { padding: 10px 14px; font-size: 14px; }
+  .mode-btn { padding: 8px 12px; font-size: 13px; }
+  .scan-btn { padding: 12px 16px; font-size: 15px; }
+  .stop-btn { padding: 12px 14px; font-size: 15px; }
   .hint { font-size: 12px; }
   .stat-value { font-size: 18px; }
   .port-chip { font-size: 10px; padding: 1px 6px; }
