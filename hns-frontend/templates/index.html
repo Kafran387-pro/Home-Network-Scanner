@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Local dashboard to discover and assess devices on an authorized home network. Browser-only mode with optional local agent for real network scans.">
+  <meta name="theme-color" content="#05080d">
+  <title>Home Network Scanner</title>
+  <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <div class="grid-overlay" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5c0 4.4-2.9 7.9-7 9-4.1-1.1-7-4.6-7-9V6l7-3z"></path>
+          <path d="M9.2 11.8l2 2 3.6-3.9"></path>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>Home Network Scanner</h1>
+        <p>Authorized-network visibility console</p>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span class="pill" id="agent-status">Agent offline</span>
+      <span class="version">v0.1.0</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel scan-panel" aria-labelledby="scan-heading">
+      <div class="panel-title">
+        <h2 id="scan-heading">New scan</h2>
+        <span id="state-badge" class="badge state-idle" role="status">Idle</span>
+      </div>
+
+      <form id="scan-form" autocomplete="off">
+        <div class="field">
+          <label for="subnet-input">Target subnet</label>
+          <input id="subnet-input" name="subnet" type="text" placeholder="192.168.1.0/24 (auto-detect when empty)" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="ports-input">Ports</label>
+          <input id="ports-input" name="ports" type="text" placeholder="22,80,443 (safe defaults)" spellcheck="false">
+        </div>
+        <div class="actions">
+          <button id="scan-btn" class="btn btn-primary" type="submit">Start scan</button>
+          <button id="stop-btn" class="btn btn-ghost" type="button" disabled>Stop</button>
+        </div>
+        <p id="scan-hint" class="hint">Loading configuration ...</p>
+
+      <div class="progress-block">
+        <div class="progress-head">
+          <span id="status-message" aria-live="polite">Ready.</span>
+          <span id="progress-text" class="mono">0%</span>
+        </div>
+        <div id="progress-bar" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Scan progress">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <p id="scan-meta" class="hint"></p>
+      </div>
+
+      <div id="error-banner" class="alert" role="alert" hidden></div>
+    </section>
+
+    <section class="stats" aria-label="Scan summary">
+      <article class="stat">
+        <span class="stat-label">Devices found</span>
+        <strong id="stat-devices" class="stat-value">0</strong>
+        <span class="stat-foot">on the last scan</span>
+      </article>
+      <article class="stat stat-warn">
+        <span class="stat-label">Elevated exposure</span>
+        <strong id="stat-risky" class="stat-value">0</strong>
+        <span class="stat-foot">devices with medium or high exposure</span>
+      </article>
+      <article class="stat">
+        <span class="stat-label">Open ports</span>
+        <strong id="stat-ports" class="stat-value">0</strong>
+        <span class="stat-foot">across all devices</span>
+      </article>
+      <article class="stat stat-danger">
+        <span class="stat-label">High-exposure ports</span>
+        <strong id="stat-high" class="stat-value">0</strong>
+        <span class="stat-foot">review these first</span>
+      </article>
+    </section>
+
+    <section class="panel devices-panel" aria-labelledby="devices-heading">
+      <div class="panel-title panel-title-row">
+        <div>
+          <h2 id="devices-heading">Discovered devices</h2>
+          <p id="last-scan" class="hint">No scan has run yet.</p>
+        </div>
+        <div class="toolbar">
+          <button id="refresh-btn" class="btn btn-ghost" type="button">Refresh</button>
+          <a id="download-btn" class="btn btn-secondary is-disabled" href="#" download aria-disabled="true">Download CSV</a>
+        </div>
+      </div>
+
+      <div class="legend" aria-label="Exposure legend">
+        <span class="risk risk-high">High</span>
+        <span class="risk risk-medium">Medium</span>
+        <span class="risk risk-low">Low</span>
+        <span class="risk risk-none">No known exposure</span>
+        <span class="legend-note">Open ports show potential exposure, not proof of compromise.</span>
+      </div>
+
+      <div id="table-wrap" class="table-wrap">
+        <table id="devices-table">
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">MAC address</th>
+              <th scope="col">Vendor</th>
+              <th scope="col">OS guess</th>
+              <th scope="col">Exposure</th>
+              <th scope="col">Open ports</th>
+              <th scope="col">Details</th>
+            </tr>
+          </thead>
+          <tbody id="devices-body"></tbody>
+        </table>
+        <div id="empty-state" class="empty-state">
+          <p class="empty-title">No devices loaded</p>
+          <p>Start a scan to populate the dashboard. Only scan networks you own or have permission to test.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>Runs locally on your machine. Scans are limited to private IPv4 ranges and a safe default port set.</p>
+    <p id="agent-disclaimer" class="agent-disclaimer"></p>
+    <p>For authorized network visibility only. This tool does not exploit devices or assess compromise.</p>
+  </footer>
+
+  <dialog id="device-dialog" class="device-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div>
+        <p class="dialog-kicker">Device details</p>
+        <h2 id="dialog-title">Device</h2>
+        <p id="dialog-subtitle" class="hint"></p>
+      </div>
+      <button id="dialog-close" class="btn btn-ghost" type="button">Close</button>
+    </div>
+
+    <div class="dialog-body">
+      <div class="exposure-summary">
+        <div class="exposure-heading">
+          <span id="dialog-risk" class="risk risk-none">No known exposure</span>
+          <span class="hint">Exposure level</span>
+        </div>
+        <p id="dialog-risk-reason" class="exposure-reason"></p>
+        <p id="dialog-compromise" class="notice"></p>
+      </div>
+
+      <dl id="dialog-facts" class="facts"></dl>
+
+      <section class="ports-section" aria-labelledby="dialog-ports-heading">
+        <h3 id="dialog-ports-heading">Open ports and why they are flagged</h3>
+        <p id="dialog-service-note" class="hint"></p>
+        <div id="dialog-ports-wrap" class="table-wrap detail-table-wrap">
+          <table class="detail-table">
+            <thead>
+              <tr>
+                <th scope="col">Port</th>
+                <th scope="col">Service (inferred)</th>
+                <th scope="col">Risk</th>
+                <th scope="col">Why it is flagged</th>
+                <th scope="col">Suggested action</th>
+              </tr>
+            </thead>
+            <tbody id="dialog-ports-body"></tbody>
+          </table>
+        </div>
+        <p id="dialog-no-ports" class="empty-detail" hidden>
+          No open ports were detected among the scanned set for this device. That is not a full audit:
+          services on other ports, UDP services and firewalled services are not checked.
+        </p>
+      </section>
+    </div>
+  </dialog>
+
+  <script src="static/script.js"></script>
+</body>
+</html>
