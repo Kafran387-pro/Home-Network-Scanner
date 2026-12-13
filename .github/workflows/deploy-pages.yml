@@ -30,7 +30,15 @@ jobs:
         run: |
           mkdir -p _site
           cp index.html _site/
-          cp -r css js images _site/
+          cp -r css js _site/
+          # Optional assets: copy them only when present so the build never fails.
+          if [ -d images ]; then cp -r images _site/; fi
+          if [ -f static/favicon.svg ]; then
+            mkdir -p _site/images
+            cp static/favicon.svg _site/images/favicon.svg
+          fi
+          echo "Site contents:"
+          find _site -type f | sort
 
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
