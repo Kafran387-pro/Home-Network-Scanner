@@ -1,482 +1,473 @@
 #!/usr/bin/env python3
-"""Home Network Scanner - Local Python Agent
-Runs on your Windows machine and provides real network scanning data
-to the GitHub Pages frontend via HTTP.
+"""Home Network Scanner - Local Agent
+======================================
+Runs on YOUR computer and gives the static GitHub Pages frontend
+real LAN scan results over a local HTTP API at http://127.0.0.1:5000.
 
-IMPORTANT: Only scan networks you own or have explicit permission to test.
-This agent uses safe, non-intrusive scanning methods.
+Features
+  - Discovers devices on your authorized local network (ARP table + ping sweep)
+  - Shows IP address, MAC address (when available), hostname, vendor guess
+  - Safe TCP connect checks on common ports (nothing is sent to the services)
+  - Portfolio-style risk assessment from open ports
+  - Start / Stop / Refresh / History endpoints
+
+Requirements: Python 3.8+ (standard library only - no pip installs needed).
+
+Usage (Windows PowerShell):
+    py agent.py
+Then open the website and click "Switch to Live".
+
+Only scan networks you own or have explicit permission to test.
 """
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
-import threading
-import json
-import time
-import os
-import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import ipaddress
-import socket
-import struct
-import fcntl
-import netifaces
-import subprocess
+import itertools
+import json
 import re
-from datetime import datetime, timedelta
+import socket
+import subprocess
+import sys
+import threading
+import time
 
+# ------------------------------------------------------------------
 # Configuration
-HOST = '127.0.0.1'
+# ------------------------------------------------------------------
+HOST = '127.0.0.1'          # local only - never exposed to the network
 PORT = 5000
-SCAN_TIMEOUT = 3
-NETWORK_CIDR = '192.168.1.0/24'
-MAX_SCAN_DURATION = 10  # seconds
+MAX_HOSTS = 256            # never sweep more than 256 hosts
+PING_TIMEOUT_MS = 400       # per-host ping timeout
+PORT_TIMEOUT = 0.25         # per-port TCP timeout
+PROBE_TIMEOUT = 0.15        # quick TCP probe timeout for ping-blocking hosts
+PROBE_PORTS = (80, 443, 445, 22)   # tried when ICMP is blocked
+MAX_PING_WORKERS = 32
+MAX_PORT_WORKERS = 8
+
+# Common TCP ports checked (safe connect() checks only)
+COMMON_PORTS = [
+    21, 22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 515, 548,
+    631, 1883, 3306, 3389, 5000, 5060, 5432, 5555, 5900, 6379,
+    8080, 8443, 9100, 27017,
+]
+
+SERVICE_NAMES = {
+    21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'dns',
+    80: 'http', 110: 'pop3', 135: 'msrpc', 139: 'netbios', 143: 'imap',
+    443: 'https', 445: 'smb', 515: 'lpd', 548: 'afp', 631: 'ipp',
+    1883: 'mqtt', 3306: 'mysql', 3389: 'rdp', 5000: 'http-alt',
+    5060: 'sip', 5432: 'postgres', 5555: 'adb', 5900: 'vnc',
+    6379: 'redis', 8080: 'http-alt', 8443: 'https-alt',
+    9100: 'jetdirect', 27017: 'mongodb',
+}
+
+RISK_HIGH = {21, 23, 135, 139, 445, 3306, 3389, 5432, 5555, 5900, 6379, 27017}
+RISK_MEDIUM = {22, 25, 110, 143, 515, 548, 1883, 5000, 5060, 8080, 9100}
+RISK_LOW = {53, 80, 443, 631, 8443}
+
+# Small OUI table (first 3 octets) for common vendors
+OUI_VENDORS = {
+    'B8:27:EB': 'Raspberry Pi Foundation',
+    'DC:A6:32': 'Raspberry Pi Trading',
+    'E4:5F:01': 'Raspberry Pi Trading',
+    'F0:18:98': 'Google',
+    'B4:D3:6E': 'Samsung',
+    'FC:CC:DB': 'Espressif',
+    'AC:22:0B': 'ASUS',
+    '00:50:56': 'VMware',
+    '00:0C:29': 'VMware',
+    '00:1C:42': 'Parallels',
+}
+
+# ------------------------------------------------------------------
+# Shared state (guarded by state_lock)
+# ------------------------------------------------------------------
+state_lock = threading.Lock()
 is_scanning = False
-scan_results = []
-scan_lock = threading.Lock()
-
-# Session tracking
-session_active = False
-session_start_time = None
+stop_requested = False
+target_cidr = None          # set on first use via auto-detection
+scans = []                 # list of scan entries, newest last (max 5)
+latest_devices = []        # devices from the most recent scan
 
 
-def get_local_ip():
-    """Get the local machine's IP address on the local network."""
+# ------------------------------------------------------------------
+# Helpers
+# ------------------------------------------------------------------
+def detect_local_subnet():
+    """Best-effort detection of the local subnet (e.g. 192.168.1.0/24)."""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(('8.8.8.8', 1))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
+        try:
+            # No packets are sent - connect() on UDP only resolves the route.
+            s.connect(('8.8.8.8', 80))
+            local_ip = s.getsockname()[0]
+        finally:
+            s.close()
+        return str(ipaddress.ip_network(local_ip + '/24', strict=False))
     except Exception:
-        return '127.0.0.1'
+        return '192.168.1.0/24'
 
 
-def get_interfaces():
-    """Get available network interfaces."""
+def get_target_cidr():
+    global target_cidr
+    with state_lock:
+        if target_cidr is None:
+            target_cidr = detect_local_subnet()
+        return target_cidr
+
+
+def arp_table():
+    """Parse the OS ARP table: {ip: mac}."""
+    table = {}
     try:
-        interfaces = netifaces.interfaces()
-        result = []
-        iface = netifaces.ifaddresses(HOST)
-        if netifaces.AF_INET in iface:
-            for addr in iface[netifaces.AF_INET]:
-                result.append({
-                    'interface': HOST,
-                    'address': addr.get('addr', ''),
-                    'netmask': addr.get('netmask', '')
-                })
-        return result
+        if sys.platform == 'win32':
+            out = subprocess.run(['arp', '-a'], capture_output=True,
+                                 text=True, timeout=10).stdout
+        else:
+            out = subprocess.run(['arp', '-an'], capture_output=True,
+                                 text=True, timeout=10).stdout
+        pattern = re.compile(
+            r'(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})')
+        for line in out.splitlines():
+            match = pattern.search(line)
+            if match:
+                mac = match.group(2).upper().replace('-', ':')
+                if mac != 'FF:FF:FF:FF:FF:FF':
+                    table[match.group(1)] = mac
     except Exception:
-        return []
+        pass
+    return table
 
 
-def get_subnet_info(cidr_str):
-    """Parse CIDR and return network info."""
+def ping_host(ip):
+    """Single ICMP ping. Returns True if the host answered."""
     try:
-        network = ipaddress.ip_network(cidr_str, strict=False)
-        return {
-            'network': str(network.network_address),
-            'broadcast': str(network.broadcast_address),
-            'prefix': network.prefixlen,
-            'num_addresses': network.num_addresses
-        }
-    except ValueError:
-        return None
-
-
-def is_valid_ip(ip_str):
-    """Check if string is a valid IPv4 address."""
-    try:
-        ipaddress.IPv4Address(ip_str)
-        return True
-    except ValueError:
+        if sys.platform == 'win32':
+            cmd = ['ping', '-n', '1', '-w', str(PING_TIMEOUT_MS), ip]
+        else:
+            cmd = ['ping', '-c', '1', '-W', '1', ip]
+        result = subprocess.run(cmd, capture_output=True,
+                                timeout=PING_TIMEOUT_MS / 1000 + 2)
+        return result.returncode == 0
+    except Exception:
         return False
 
 
-def get_mac_address(ip):
-    """Attempt to get MAC address for an IP using ARP table."""
-    try:
-        # Method 1: Parse ARP table (Windows)
-        if sys.platform == 'win32':
-            result = subprocess.run(
-                ['arp', '-a', ip],
-                capture_output=True, text=True, timeout=2
-            )
-            output = result.stdout
-            # Parse ARP output for static entries
-            if ' dynamic' in output.lower() or 'inet' in output.lower():
-                # Try to extract MAC
-                patterns = re.findall(r'([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}', output)
-                if patterns:
-                    return patterns[0].upper().replace(':', '-')
-        
-        # Method 2: Try using socket/getaddrinfo
-        # This is limited but works in some cases
-        return None
-    except Exception:
-        return None
-
-
-def get_hostname(ip):
-    """Try to get hostname for an IP address."""
-    try:
-        hostname = socket.gethostbyaddr(ip)[0]
-        return hostname
-    except Exception:
-        return None
-
-
-def get_open_ports(ip, port_range=(1, 1024)):
-    """Scan for open TCP ports on a given IP."""
-    open_ports = []
-    for port in range(port_range[0], min(port_range[1], 1025)):
+def probe_host(ip, arp):
+    """Host liveness: ARP entry, ICMP answer, or a quick TCP handshake.
+    Many devices block ICMP but still accept TCP connections."""
+    if ip in arp or ping_host(ip):
+        return True
+    for port in PROBE_PORTS:
+        if stop_requested:
+            return False
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(0.1)
-            result = sock.connect_ex((ip, port))
-            if result == 0:
-                open_ports.append(port)
-            sock.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(PROBE_TIMEOUT)
+                if sock.connect_ex((ip, port)) == 0:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def resolve_hostname(ip):
+    """Reverse DNS lookup with a short timeout."""
+    old_timeout = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(0.5)
+    try:
+        return socket.gethostbyaddr(ip)[0]
+    except Exception:
+        return 'unknown'
+    finally:
+        socket.setdefaulttimeout(old_timeout)
+
+
+def scan_ports(ip):
+    """Safe TCP connect checks on COMMON_PORTS."""
+    open_ports = []
+    for port in COMMON_PORTS:
+        if stop_requested:
+            break
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(PORT_TIMEOUT)
+                if sock.connect_ex((ip, port)) == 0:
+                    open_ports.append(port)
         except Exception:
             pass
     return open_ports
 
 
-def get_service_name(port):
-    """Get service name for a port number."""
-    services = {
-        21: 'FTP', 22: 'SSH', 23: 'Telnet', 53: 'DNS',
-        69: 'TFTP', 80: 'HTTP', 110: 'POP3', 123: 'NTP',
-        143: 'IMAP', 443: 'HTTPS', 993: 'IMAPS', 995: 'POP3S',
-        194: 'IRC', 445: 'SMB', 990: 'FTPS', 3389: 'RDP',
-        5900: 'VNC', 5432: 'PostgreSQL', 6379: 'Redis', 27017: 'MongoDB'
-    }
-    return services.get(port, f'Port {port}/tcp')
-
-
-def assess_risk(open_ports, risk_levels=None):
-    """Assess security risk based on open ports."""
-    if risk_levels is None:
-        risk_levels = {
-            'high': [21, 23, 135, 445, 3389, 5900],
-            'medium': [22, 25, 110, 143, 993, 995, 8080, 8443],
-            'low': [53, 80, 443, 8080, 389, 636]
-        }
-    
-    risk_score = 0
-    detected_risks = []
-    
+def assess_risk(open_ports):
+    """Simple exposure score from open ports. Not proof of compromise."""
+    score = 0
+    details = []
     for port in open_ports:
-        if port in risk_levels['high']:
-            risk_score += 3
-            detected_risks.append(f'Port {port}: {get_service_name(port)} - High risk service exposed')
-        elif port in risk_levels['medium']:
-            risk_score += 2
-            detected_risks.append(f'Port {port}: {get_service_name(port)} - Medium risk service')
-        elif port in risk_levels['low']:
-            risk_score += 1
-            detected_risks.append(f'Port {port}: {get_service_name(port)} - Common service')
-    
-    if risk_score >= 5:
-        return 'High', detected_risks
-    elif risk_score >= 2:
-        return 'Medium', detected_risks
-    else:
-        return 'Low', detected_risks
+        name = SERVICE_NAMES.get(port, 'tcp')
+        if port in RISK_HIGH:
+            score += 3
+            details.append(f'{port}/{name}: high-risk service exposed')
+        elif port in RISK_MEDIUM:
+            score += 2
+            details.append(f'{port}/{name}: medium-risk service reachable')
+        elif port in RISK_LOW:
+            score += 1
+            details.append(f'{port}/{name}: common service')
+    level = 'High' if score >= 5 else 'Medium' if score >= 2 else 'Low'
+    return level, details
 
 
-def scan_network_subnet(network_cidr=None):
-    """Scan a network subnet and return device information."""
-    global scan_results
-    
-    if network_cidr is None:
-        network_cidr = NETWORK_CIDR
-    
-    results = []
-    subnet_info = get_subnet_info(network_cidr)
-    
-    if subnet_info is None:
-        return []
-    
-    network_addr = ipaddress.ip_network(network_cidr, strict=False)
-    network_part = str(network_addr.network_address)
-    
-    # Extract first 3 octets for subnet
-    try:
-        base_ip = ipaddress.ip_address(network_part.split('.')[0] + '.' + 
-                                       network_part.split('.')[1] + '.' + 
-                                       network_part.split('.')[2] + '.')
-    except:
-        base_ip = ipaddress.ip_address('192.168.1.')
-    
-    # Scan a subset of IPs (not all, to be safe)
-    # Scan IPs from .1 to .10 (common devices)
-    for i in range(1, 11):
-        test_ip = f"{base_ip}{i}"
-        ip_str = str(test_ip)
-        
-        try:
-            # Basic connectivity check
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(SCAN_TIMEOUT)
-            result = sock.connect_ex((ip_str, 80))  # Check port 80
-            sock.close()
-            
-            if result == 0 or i <= 2:  # Include first few IPs even if no response
-                mac = get_mac_address(ip_str)
-                hostname = get_hostname(ip_str)
-                
-                # Get open ports (limited scan)
-                open_ports = get_open_ports(ip_str, (1, 100))
-                risk_level, risk_details = assess_risk(open_ports)
-                
-                device = {
-                    'ip': ip_str,
-                    'mac': mac if mac else '00:00:00:00:00:00',
-                    'hostname': hostname if hostname else 'unknown',
-                    'vendor': get_vendor_from_mac(mac),
-                    'open_ports': open_ports[:8],  # Limit to 8 ports
-                    'open_ports_display': open_ports[:8],
-                    'risk_level': risk_level,
-                    'risk_details': risk_details,
-                    'ttl': 64,
-                    'is_demo': False,
-                    'scanned_at': datetime.now().isoformat()
-                }
-                results.append(device)
-        except Exception:
-            continue
-    
-    return results
-
-
-def get_vendor_from_mac(mac):
-    """Attempt to determine vendor from MAC address OUI."""
-    if not mac or mac == '00:00:00:00:00:00':
+def vendor_for_mac(mac):
+    if not mac:
         return 'Unknown'
-    
-    # Common OUIs (first 6 hex chars)
-    oui_map = {
-        '00:11:22': 'TP-Link',
-        'AA:BB:CC': 'Dell',
-        '11:22:33': 'HP',
-        '00:A0:C9': 'Amazon',
-        'B8:27:EB': 'Raspberry Pi',
-        'FC:CC:DB': 'Espressif',
-        'F0:18:98': 'Google',
-        'B4:D3:6E': 'Samsung',
-    }
-    
-    oui = mac.upper()[:8].replace(':', '').replace('-', '')
-    return oui_map.get(oui, 'Unknown')
+    return OUI_VENDORS.get(mac.upper()[:8], 'Unknown')
 
 
-class ScanHandler(BaseHTTPRequestHandler):
-    """HTTP request handler for the scanner agent."""
-    
-    def log_message(self, format, *args):
-        """Reduce log noise."""
-        pass
-    
-    def do_GET(self):
-        global is_scanning, scan_results, session_active
-        
-        parsed_path = self.path
-        
-        if parsed_path == '/':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            
-            with scan_lock:
-                status = {
-                    'active': is_scanning,
-                    'results_count': len(scan_results),
-                    'demo_mode': True if not session_active else False
-                }
-            self.wfile.write(json.dumps(status).encode())
-            
-        elif parsed_path == '/status':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            
-            with scan_lock:
-                status = {
-                    'scanning': is_scanning,
-                    'devices': len(scan_results),
-                    'demo': not session_active,
-                    'timestamp': datetime.now().isoformat()
-                }
-            self.wfile.write(json.dumps(status).encode())
-            
-        elif parsed_path == '/scan':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            
-            with scan_lock:
-                if is_scanning:
-                    response = {'status': 'already_scanning', 'devices': len(scan_results)}
-                else:
-                    is_scanning = True
-                    session_active = True
-                    scan_thread = threading.Thread(target=perform_scan)
-                    scan_thread.daemon = True
-                    scan_thread.start()
-                    response = {'status': 'started', 'devices': 0}
-            self.wfile.write(json.dumps(response).encode())
-            
-        elif parsed_path == '/stop':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            
-            with scan_lock:
-                is_scanning = False
-                session_active = False
-                response = {'status': 'stopped', 'devices': len(scan_results)}
-            self.wfile.write(json.dumps(response).encode())
-            
-        elif parsed_path == '/refresh':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            
-            with scan_lock:
-                # Refresh scan results
-                new_results = scan_network_subnet()
-                scan_results = new_results
-                response = {'status': 'refreshed', 'devices': len(scan_results)}
-            self.wfile.write(json.dumps(response).encode())
-            
-        elif parsed_path == '/history':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            
-            with scan_lock:
-                history = scan_results[-5:] if scan_results else []
-                response = {'history': history, 'total': len(scan_results)}
-            self.wfile.write(json.dumps(response).encode())
-            
-        else:
-            self.send_response(404)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            self.wfile.write(json.dumps({'error': 'endpoint not found'}).encode())
-    
-    def do_POST(self):
-        global is_scanning
-        
-        parsed_path = self.path
-        
-        if parsed_path == '/subnet':
-            content_length = int(self.headers.get('Content-Length', 0))
-            post_data = self.rfile.read(content_length)
-            
-            try:
-                data = json.loads(post_data.decode('utf-8'))
-                cidr = data.get('cidr', NETWORK_CIDR)
-                
-                # Validate subnet
-                try:
-                    ipaddress.ip_network(cidr, strict=False)
-                    valid = True
-                except ValueError:
-                    valid = False
-                
-                with scan_lock:
-                    global NETWORK_CIDR
-                    NETWORK_CIDR = cidr if valid else NETWORK_CIDR
-                
-                self.send_response(200)
-                self.send_header('Content-type', 'application/json')
-                self.end_headers()
-                self.wfile.write(json.dumps({'valid': valid, 'cidr': NETWORK_CIDR}).encode())
-                
-            except json.JSONDecodeError:
-                self.send_response(400)
-                self.send_header('Content-type', 'application/json')
-                self.end_headers()
-                self.wfile.write(json.dumps({'error': 'invalid JSON'}).encode())
-        else:
-            self.send_response(404)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            self.wfile.write(json.dumps({'error': 'endpoint not found'}).encode())
-    
-    def log_message(self, format, *args):
-        """Suppress default logging for cleaner output."""
-        pass
-
-
-def perform_scan():
-    """Perform the actual network scan in a background thread."""
-    global is_scanning, scan_results
-    
+# ------------------------------------------------------------------
+# Scan worker
+# ------------------------------------------------------------------
+def run_scan(cidr):
+    global is_scanning, latest_devices, stop_requested
     try:
-        # Scan the configured subnet
-        results = scan_network_subnet(NETWORK_CIDR)
-        
-        with scan_lock:
-            scan_results = results
+        net = ipaddress.ip_network(cidr, strict=False)
+        if not (net.is_private or net.is_loopback):
+            net = ipaddress.ip_network(detect_local_subnet(), strict=False)
+
+        print(f'[scan] sweeping {net} (max {MAX_HOSTS} hosts)...')
+        arp = arp_table()
+        hosts = [str(h) for h in itertools.islice(net.hosts(), MAX_HOSTS)]
+
+        # Parallel sweep: ARP table + ICMP + TCP probes
+        alive = []
+        with ThreadPoolExecutor(max_workers=MAX_PING_WORKERS) as pool:
+            results = pool.map(lambda ip: probe_host(ip, arp), hosts)
+            for ip, ok in zip(hosts, results):
+                if stop_requested:
+                    break
+                if ok:
+                    alive.append(ip)
+
+        # Port checks for responsive hosts only
+        devices = []
+        with ThreadPoolExecutor(max_workers=MAX_PORT_WORKERS) as pool:
+            port_futures = {ip: pool.submit(scan_ports, ip)
+                            for ip in alive[:24]}
+            for ip, future in port_futures.items():
+                if stop_requested:
+                    break
+                try:
+                    ports = future.result(timeout=30)
+                except Exception:
+                    ports = []
+                level, details = assess_risk(ports)
+                mac = arp.get(ip, '')
+                devices.append({
+                    'ip': ip,
+                    'mac': mac or 'unavailable',
+                    'hostname': resolve_hostname(ip),
+                    'vendor': vendor_for_mac(mac),
+                    'open_ports': ports,
+                    'risk_level': level,
+                    'risk_details': details,
+                    'is_demo': False,
+                })
+
+        entry = {
+            'timestamp': datetime.now().isoformat(timespec='seconds'),
+            'subnet': str(net),
+            'demo': False,
+            'devices': devices,
+        }
+        with state_lock:
+            scans.append(entry)
+            del scans[:-5]
+            latest_devices = devices
+        print(f'[scan] done - {len(devices)} device(s) found')
+    except Exception as exc:
+        print(f'[scan] error: {exc}')
+    finally:
+        with state_lock:
             is_scanning = False
-            
-        # Auto-stop after scan completes
-        time.sleep(1)
-        if is_scanning:
-            is_scanning = False
-            
-    except Exception as e:
-        with scan_lock:
-            is_scanning = False
-        print(f"Scan error: {e}")
+            stop_requested = False  # noqa: F841 (reset for next run)
 
 
-def start_agent():
-    """Start the Python agent server."""
-    server = HTTPServer((HOST, PORT), ScanHandler)
-    
-    print(f"""
-╔════════════════════════════════════════════════════════════════════════╗
-║  Home Network Scanner - Local Agent                                          ║
-║  ==================================                                          ║
-║  Agent URL:     http://{HOST}:{PORT}                                    ║
-║  Frontend:      https://kafran387-pro.github.io/Home-Network-Scanner/    ║
-║  ==================================                                          ║
-║  API Endpoints:                                                            ║
-║    GET  /          -> Agent status                                           ║
-║    GET  /status    -> Scanning status + device count                       ║
-║    GET  /scan      -> Start a new scan                                       ║
-║    GET  /stop      -> Stop current scan                                      ║
-║    GET  /refresh   -> Refresh scan results                                   ║
-║    GET  /history   -> Last scan history                                      ║
-║    GET  /demo      -> Switch to demo mode                                    ║
-║    POST /subnet    -> Change target subnet                                   ║
-║  ==================================                                          ║
-║  SCANNING RESTRICTIONS:                                                     ║
-║  - Only scan networks you own or have permission to test                   ║
-║  - Agent restricted to 127.0.0.1 binding (local only)                      ║
-║  - Real ARP scanning requires Administrator privileges (Windows)           ║
-║  - Uses safe TCP connect scans only                                        ║
-║  - Demo mode available when agent is offline                               ║
-╚═════════════════════════════════════════════════════════════════════════╝
+# ------------------------------------------------------------------
+# HTTP API
+# ------------------------------------------------------------------
+class AgentHandler(BaseHTTPRequestHandler):
+    server_version = 'HNS-Agent/2.0'
+
+    def log_message(self, fmt, *args):  # silence per-request logging
+        pass
+
+    # ---------- plumbing ----------
+    def _cors_headers(self):
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self._cors_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors_headers()
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    # ---------- GET endpoints ----------
+    def do_GET(self):
+        path = self.path.split('?')[0]
+
+        if path in ('/', '/status'):
+            cidr = get_target_cidr()  # acquires the lock itself
+            with state_lock:
+                payload = {
+                    'agent': 'online',
+                    'scanning': is_scanning,
+                    'devices': len(latest_devices),
+                    'scans': len(scans),
+                    'subnet': cidr,
+                    'timestamp': datetime.now().isoformat(timespec='seconds'),
+                }
+            self._json(payload)
+
+        elif path == '/scan':
+            self._handle_scan()
+
+        elif path == '/stop':
+            self._handle_stop()
+
+        elif path == '/results':
+            cidr = get_target_cidr()  # acquires the lock itself
+            with state_lock:
+                last = scans[-1] if scans else {
+                    'timestamp': None, 'subnet': cidr,
+                    'demo': False, 'devices': []}
+            self._json(last)
+
+        elif path == '/history':
+            with state_lock:
+                history = [{
+                    'timestamp': s['timestamp'],
+                    'subnet': s['subnet'],
+                    'device_count': len(s['devices']),
+                    'risky': sum(1 for d in s['devices']
+                                 if d['risk_level'] in ('High', 'Medium')),
+                    'demo': False,
+                } for s in scans]
+            self._json({'history': history})
+
+        else:
+            self._json({'error': 'not found'}, 404)
+
+    def _handle_scan(self):
+        global is_scanning
+        with state_lock:
+            already = is_scanning
+            if not already:
+                is_scanning = True
+        if already:
+            self._json({'status': 'already_scanning'})
+            return
+        cidr = get_target_cidr()
+        threading.Thread(target=run_scan, args=(cidr,), daemon=True).start()
+        self._json({'status': 'started', 'subnet': cidr})
+
+    def _handle_stop(self):
+        global stop_requested
+        with state_lock:
+            stop_requested = True
+        self._json({'status': 'stopping'})
+
+    # ---------- POST endpoints ----------
+    def do_POST(self):
+        global target_cidr
+        path = self.path.split('?')[0]
+        if path != '/subnet':
+            self._json({'error': 'not found'}, 404)
+            return
+
+        length = int(self.headers.get('Content-Length') or 0)
+        try:
+            data = json.loads(self.rfile.read(length).decode('utf-8') or '{}')
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._json({'error': 'invalid JSON'}, 400)
+            return
+
+        cidr = str(data.get('cidr', '')).strip()
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            self._json({'valid': False, 'reason': 'Invalid CIDR notation',
+                        'cidr': get_target_cidr()})
+            return
+
+        if not (net.is_private or net.is_loopback):
+            self._json({'valid': False,
+                        'reason': 'Only private/local networks are allowed',
+                        'cidr': get_target_cidr()})
+            return
+        if net.num_addresses > 1024:
+            self._json({'valid': False,
+                        'reason': 'Network too large - use /22 or smaller',
+                        'cidr': get_target_cidr()})
+            return
+
+        with state_lock:
+            target_cidr = str(net)
+            current = target_cidr
+        self._json({'valid': True, 'cidr': current})
+
+
+# ------------------------------------------------------------------
+# Entry point
+# ------------------------------------------------------------------
+def main():
+    print(r"""
++-------------------------------------------------------------------+
+|  Home Network Scanner - Local Agent                               |
+|  ====================================                             |
+|  Agent URL : http://127.0.0.1:5000                                 |
+|  Frontend  : https://kafran387-pro.github.io/Home-Network-Scanner/ |
+|  ====================================                             |
+|  Endpoints:                                                       |
+|    GET  /status   -> agent + scan status                           |
+|    GET  /scan     -> start a scan                                  |
+|    GET  /stop     -> stop the running scan                         |
+|    GET  /results  -> devices from the last scan                    |
+|    GET  /history  -> summary of the last 5 scans                   |
+|    POST /subnet   -> {"cidr": "192.168.1.0/24"}                    |
+|  ====================================                             |
+|  Notes:                                                           |
+|   - Binds to 127.0.0.1 only (not reachable from the LAN)           |
+|   - Standard library only - no pip installs needed                 |
+|   - Windows Firewall may ask: allow on Private network             |
+|   - Only scan networks you own or have permission to test          |
+|  Press Ctrl+C to stop.                                             |
++-------------------------------------------------------------------+
 """)
-    
+    try:
+        server = HTTPServer((HOST, PORT), AgentHandler)
+    except OSError as exc:
+        print(f'ERROR: cannot bind to {HOST}:{PORT} - {exc}')
+        print('Is another agent already running? Close it and retry.')
+        sys.exit(1)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nAgent shutting down...")
-        server.shutdown()
+        print('\nShutting down agent...')
+        server.server_close()
 
 
 if __name__ == '__main__':
-    print("Starting Home Network Scanner Agent...")
-    print(f"Binding to {HOST}:{PORT}")
-    print("Press Ctrl+C to stop\n")
-    
-    # Verify we can bind to the port
-    try:
-        start_agent()
-    except OSError as e:
-        print(f"Error: Cannot bind to port {PORT}. Is another agent running?")
-        print(f"Details: {e}")
-        sys.exit(1)
+    main()

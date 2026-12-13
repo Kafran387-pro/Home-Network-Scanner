@@ -10,64 +10,67 @@
 <body>
 
   <header class="navbar">
-    <div class="logo">
-      <svg viewBox="0 0 32 32" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M16 5l9 4v6.5c0 5.7-3.8 10.2-9 11.5-5.2-1.3-9-5.8-9-11.5V9l9-4z" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linejoin="round"/>
-        <path d="M12 16l3 3 5-6" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <span>Home Network Scanner</span>
-    </div>
-    <nav>
-      <ul>
-        <li><a href="#about">About</a></li>
-        <li><a href="#features">Features</a></li>
-      </ul>
-    </nav>
-    
-    <!-- Mode Switcher -->
-    <div class="mode-switcher" id="mode-switcher">
-      <span id="mode-badge" class="mode-badge">Demo Mode</span>
-      <button id="mode-switch" class="mode-btn" title="Switch between Live and Demo mode">Demo</button>
+    <div class="navbar-inner">
+      <div class="logo">
+        <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 5l9 4v6.5c0 5.7-3.8 10.2-9 11.5-5.2-1.3-9-5.8-9-11.5V9l9-4z" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M12 16l3 3 5-6" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Home Network Scanner</span>
+      </div>
+
+      <nav>
+        <ul>
+          <li><a href="#devices">Devices</a></li>
+          <li><a href="#risk-assessment">Risk</a></li>
+          <li><a href="#export">Export</a></li>
+        </ul>
+      </nav>
+
+      <!-- One-click mode switcher -->
+      <div class="mode-switcher" id="mode-switcher">
+        <span id="mode-badge" class="mode-badge demo">DEMO MODE</span>
+        <button id="mode-switch" class="mode-btn" type="button" title="Toggle between Live and Demo mode">Switch to Live</button>
+      </div>
     </div>
   </header>
 
   <main class="container">
     <section class="hero">
       <div class="hero-content">
+
         <div class="scan-section">
           <h2>Network Scan</h2>
           <p>Scan your authorized home network to discover connected devices</p>
-          <div class="scan-controls">
-            <span id="scan-mode" class="scan-status">Demo Mode</span>
-            <span id="scan-note" class="note">(Real network scanning requires local agent or Administrator privileges)</span>
-          </div>
+
           <div class="input-group">
-            <input type="text" id="subnetInput" class="subnet-input" placeholder="192.168.1.0/24" onfocus="this.style.borderColor='var(--accent)'" onblur="if(this.value&&!validateSubnet(this.value),this.style.borderColor='rgba(244,63,94,0.3)')else this.style.borderColor=''">
+            <input type="text" id="subnetInput" class="subnet-input"
+                   placeholder="192.168.1.0/24" spellcheck="false" autocomplete="off"
+                   aria-label="Subnet in CIDR notation">
             <div class="button-group">
-              <button class="scan-btn" id="scanBtn">Scan Network</button>
-              <button class="stop-btn" id="stopBtn" style="display:none;">Stop</button>
+              <button class="scan-btn" id="scanBtn" type="button">Scan Network</button>
+              <button class="stop-btn" id="stopBtn" type="button" style="display:none;">Stop Scan</button>
+              <button class="refresh-btn" id="refreshBtn" type="button">Refresh</button>
             </div>
           </div>
-          <div class="hint" id="hint-text">Scanning a different subnet will mark previous devices offline</div>
-          
+          <div class="hint">Enter a private network range (e.g. 192.168.1.0/24). Only scan networks you own.</div>
+
           <!-- Agent connection status -->
-          <div id="connection-status" style="margin-top: 1rem; font-size: 14px; color: var(--muted);">
-            Agent: checking connection...
+          <div id="connection-status" class="connection-status">Agent: checking connection...</div>
+
+          <!-- Demo mode panel -->
+          <div id="demo-info" class="mode-info demo">
+            <h3>Demo Mode</h3>
+            <p>Sample data only - no real network scanning occurs in this mode.</p>
+            <p class="mode-details">The browser cannot perform ARP scans or raw packet discovery. Demo Mode shows how the dashboard works with clearly labelled example devices.</p>
+            <p class="mode-details">For real results, run the local agent (<code>py agent.py</code>) and switch to Live Mode.</p>
           </div>
 
-          <!-- Demo mode info (shown when agent offline or mode is demo) -->
-          <div id="demo-info" style="display:none; margin-top: 1rem; background: var(--card); padding: 1.5rem; border-radius: var(--radius); border: 1px solid var(--border);">
-            <h3 style="color: var(--warning); margin-bottom: 0.5rem;">Demo Mode</h3>
-            <p>This website runs entirely in your browser. Real network discovery from JavaScript is restricted by browser security policies.</p>
-            <p class="demo-details">Click "Scan Network" to load sample device data and demonstrate the scanner interface and features. No actual network scanning occurs.</p>
-            <p class="limitation">Browser JavaScript cannot perform ARP scans or raw packet scanning. This scanner uses demo data to demonstrate the interface and features. <a href="#limitations" style="color:var(--accent);text-decoration:underline">Learn about scanning limitations</a>.</p>
-          </div>
-
-          <!-- Live mode info (shown when agent connected and mode is live) -->
-          <div id="live-info" style="display:none; margin-top: 1rem; background: var(--card); padding: 1.5rem; border-radius: var(--radius); border: 1px solid var(--border);">
-            <h3 style="color: var(--success); margin-bottom: 0.5rem;">Live Mode</h3>
-            <p>Connected to local network scanner agent. Real device discovery active.</p>
-            <p class="demo-details">Scan results are from your authorized local network. Only scan networks you own or have explicit permission to test.</p>
+          <!-- Live mode panel -->
+          <div id="live-info" class="mode-info live" style="display:none;">
+            <h3>Live Mode</h3>
+            <p>Connected to the local Python agent - real device discovery active.</p>
+            <p class="mode-details">Results come from <code>http://127.0.0.1:5000</code> on your machine. Only scan networks you own or have permission to test.</p>
           </div>
 
           <div class="stats-grid">
@@ -86,19 +89,22 @@
           </div>
         </div>
 
+        <!-- Scan history -->
         <div class="scan-history" id="scan-history">
-          <!-- Scan history will be injected here -->
+          <p class="history-empty">No previous scans.</p>
         </div>
+
       </div>
     </section>
   </main>
 
   <section id="devices" class="devices-section">
     <h2>Discovered Devices</h2>
+    <div id="data-banner" class="data-banner demo" style="display:none;"></div>
     <div class="no-devices" id="noDevices">
-      <p>No devices scanned yet. Click "Scan Network" to load sample devices.</p>
+      <p>No devices scanned yet. Click "Scan Network" to start.</p>
     </div>
-    <div class="devices-table">
+    <div class="devices-table" id="devicesTable" style="display:none;">
       <table>
         <thead>
           <tr>
@@ -110,8 +116,7 @@
             <th>Open Ports</th>
           </tr>
         </thead>
-        <tbody id="deviceBody">
-        </tbody>
+        <tbody id="deviceBody"></tbody>
       </table>
     </div>
   </section>
@@ -119,12 +124,12 @@
   <section id="risk-assessment" class="risk-section">
     <h2>Security Risk Assessment</h2>
     <div class="risk-legend">
-      <span class="risk-badge high" data-reason="Open ports may expose services to unauthorized access">High Risk</span>
-      <span class="risk-badge medium" data-reason="Services accessible on network, verify they are intended">Medium Risk</span>
-      <span class="risk-badge low" data-reason="Services are common and typically safe">Low Risk</span>
-      <span class="risk-badge clean" data-reason="No high or medium risk services detected">Clean</span>
+      <span class="risk-badge high">High Risk</span>
+      <span class="risk-badge medium">Medium Risk</span>
+      <span class="risk-badge low">Low Risk</span>
+      <span class="risk-badge clean">Clean</span>
     </div>
-    <div class="risk-stats" id="riskStats">
+    <div class="risk-stats" id="riskStats" style="display:none;">
       <div class="risk-item">
         <span>High Risk Devices</span>
         <strong id="highCount">0</strong>
@@ -145,10 +150,10 @@
     <h2>Export Report</h2>
     <p>Download a CSV report of your scan results</p>
     <div class="export-actions">
-      <button class="btn-export" id="exportBtn" disabled>Export CSV</button>
-      <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Risk Level, Open Ports</span>
+      <button class="btn-export" id="exportBtn" type="button" disabled>Export CSV</button>
+      <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Risk Level, Open Ports, Scan Mode</span>
     </div>
-    <p class="export-note small">This report contains demo data for demonstration purposes. No real network scanning occurred.</p>
+    <p class="export-note small">Demo exports are labelled DEMO in the file name and the Scan Mode column. Live exports contain real agent data.</p>
   </section>
 
   <footer class="footer">

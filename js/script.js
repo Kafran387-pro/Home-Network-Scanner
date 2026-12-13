@@ -1,1203 +1,506 @@
-// Home Network Scanner - GitHub Pages Frontend with Local Agent Integration
-// Connects to local Python agent at http://127.0.0.1:5000
-// Live Mode = real scan results from agent
-// Demo Mode = sample data clearly labelled as DEMO
-// Never mix demo data with real scan results
+// Home Network Scanner - frontend (GitHub Pages, static)
+// Live Mode  -> real results from the local Python agent (http://127.0.0.1:5000)
+// Demo Mode  -> clearly labelled sample data, never mixed with live results
 
-// ============================================================
-// CONFIGURATION
-// ============================================================
 const AGENT_URL = 'http://127.0.0.1:5000';
+const AGENT_TIMEOUT_MS = 2500;
+const POLL_INTERVAL_MS = 1000;
+const MAX_POLLS = 60; // 60s timeout for a live scan
 
-// Demo devices - used ONLY in Demo Mode
+// Sample devices - ONLY ever used in Demo Mode
 const DEMO_DEVICES = [
-  {
-    ip: '192.168.1.1',
-    mac: '00:11:22:33:44:55',
-    hostname: 'router',
-    vendor: 'TP-Link Technologies Co.',
-    openPorts: [80, 443],
-    riskLevel: 'Low',
-    riskLabel: 'Low',
-    ttl: 64,
-    isDemo: true
-  },
-  {
-    ip: '192.168.1.10',
-    mac: 'AA:BB:CC:DD:EE:FF',
-    hostname: 'laptop',
-    vendor: 'Dell Inc.',
-    openPorts: [22, 135, 445],
-    riskLevel: 'Medium',
-    riskLabel: 'Medium',
-    ttl: 128,
-    isDemo: true
-  },
-  {
-    ip: '192.168.1.25',
-    mac: '11:22:33:44:55:66',
-    hostname: 'printer',
-    vendor: 'HP Inc.',
-    openPorts: [9100],
-    riskLevel: 'Medium',
-    riskLabel: 'Medium',
-    ttl: 64,
-    isDemo: true
-  },
-  {
-    ip: '192.168.1.50',
-    mac: '00:A0:C9:14:C8:29',
-    hostname: 'iot-speaker',
-    vendor: 'Amazon.com',
-    openPorts: [5555, 1883],
-    riskLevel: 'High',
-    riskLabel: 'High',
-    ttl: 32,
-    isDemo: true
-  }
+  { ip: '192.168.1.1',  mac: '00:11:22:33:44:55', hostname: 'router',      vendor: 'TP-Link Technologies Co.', riskLevel: 'Low',    openPorts: [80, 443] },
+  { ip: '192.168.1.10', mac: 'AA:BB:CC:DD:EE:FF', hostname: 'laptop',      vendor: 'Dell Inc.',               riskLevel: 'Medium', openPorts: [22, 135, 445] },
+  { ip: '192.168.1.25', mac: '11:22:33:44:55:66', hostname: 'printer',     vendor: 'HP Inc.',                 riskLevel: 'Medium', openPorts: [9100] },
+  { ip: '192.168.1.50', mac: '00:A0:C9:14:C8:29', hostname: 'iot-speaker', vendor: 'Amazon.com',              riskLevel: 'High',   openPorts: [5555, 1883] }
 ];
 
-// ============================================================
-// STATE MANAGEMENT
-// ============================================================
-let scanned = false;
+// ---------------------------------------------------------------
+// State
+// ---------------------------------------------------------------
+let currentMode = 'demo';   // 'demo' | 'live'
+let agentOnline = false;
+let scanning = false;
+let currentDevices = [];     // what is currently rendered
 let scanHistory = [];
-let currentMode = 'demo'; // 'demo' or 'live'
-let agentStatus = 'offline';
-let scanInProgress = false;
+let pollCount = 0;
 
-// ============================================================
-// DOM ELEMENTS (initialized on DOMContentLoad)
-// ============================================================
-const dom = {
-  scanBtn: null,
-  stopBtn: null,
-  subnetInput: null,
-  deviceBody: null,
-  noDevices: null,
-  devicesTable: null,
-  riskStats: null,
-  highCount: null,
-  mediumCount: null,
-  lowCount: null,
-  exportBtn: null,
-  modeSwitch: null,       // NEW: Mode switch element
-  modeIndicator: null,    // NEW: Mode indicator display
-  connectionStatus: null,
-  modeBadge: null       // NEW: Badge showing current mode
-};
+const dom = {};
 
-// ============================================================
-// INITIALIZATION
-// ============================================================
+// ---------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', () => {
-  // Cache DOM elements
-  dom = {
+  Object.assign(dom, {
     scanBtn: document.getElementById('scanBtn'),
     stopBtn: document.getElementById('stopBtn'),
+    refreshBtn: document.getElementById('refreshBtn'),
+    exportBtn: document.getElementById('exportBtn'),
     subnetInput: document.getElementById('subnetInput'),
+    modeBadge: document.getElementById('mode-badge'),
+    modeBtn: document.getElementById('mode-switch'),
+    modeSwitcher: document.getElementById('mode-switcher'),
+    connectionStatus: document.getElementById('connection-status'),
+    demoInfo: document.getElementById('demo-info'),
+    liveInfo: document.getElementById('live-info'),
     deviceBody: document.getElementById('deviceBody'),
     noDevices: document.getElementById('noDevices'),
     devicesTable: document.getElementById('devicesTable'),
+    dataBanner: document.getElementById('data-banner'),
+    deviceCount: document.getElementById('deviceCount'),
+    openPorts: document.getElementById('openPorts'),
+    riskCount: document.getElementById('riskCount'),
     riskStats: document.getElementById('riskStats'),
     highCount: document.getElementById('highCount'),
     mediumCount: document.getElementById('mediumCount'),
     lowCount: document.getElementById('lowCount'),
-    exportBtn: document.getElementById('exportBtn'),
-    modeSwitch: document.getElementById('mode-switch'),     // NEW
-    modeIndicator: document.getElementById('mode-indicator'), // NEW display
-    modeBadge: document.getElementById('mode-badge'),       // NEW badge
-    connectionStatus: document.getElementById('connection-status')
-  };
-  
-  // Initialize with default subnet
-  dom.subnetInput.value = '192.168.1.0/24';
-  
-  // Check agent connectivity first
-  checkAgentStatus();
-  
-  // Initialize risk stats
-  updateRiskStats(0, 0, 0);
-  
-  // Load scan history from localStorage
-  loadScanHistory();
-  
-  // Initialize form validation
-  initFormValidation();
-  
-  // Set up mode switch event
-  if (dom.modeSwitch) {
-    dom.modeSwitch.addEventListener('click', toggleMode);
-  }
-  
-  // Global error handler
-  window.addEventListener('error', (e) => {
-    showError(`JavaScript error: ${e.message}`);
+    scanHistory: document.getElementById('scan-history')
   });
+
+  // Event listeners - every button is wired here
+  dom.scanBtn.addEventListener('click', startScan);
+  dom.stopBtn.addEventListener('click', stopScan);
+  dom.refreshBtn.addEventListener('click', refreshResults);
+  dom.exportBtn.addEventListener('click', exportCSV);
+  dom.modeBtn.addEventListener('click', toggleMode);
+
+  dom.subnetInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); startScan(); }
+  });
+  dom.subnetInput.addEventListener('input', () => {
+    dom.subnetInput.classList.toggle(
+      'invalid', dom.subnetInput.value !== '' && !validateSubnet(dom.subnetInput.value));
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && scanning) stopScan();
+  });
+
+  loadHistory();
+
+  const savedSubnet = localStorage.getItem('hns_subnet');
+  dom.subnetInput.value = savedSubnet || '192.168.1.0/24';
+
+  renderEmpty();
+  setMode('demo', { silent: true });
+  connectToAgent(); // upgrades to Live Mode when the agent is running
 });
 
-// ============================================================
-// MODE SWITCHER
-// ============================================================
+// ---------------------------------------------------------------
+// Agent communication
+// ---------------------------------------------------------------
+async function agentFetch(path, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AGENT_TIMEOUT_MS);
+  try {
+    const res = await fetch(AGENT_URL + path, { ...options, signal: controller.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-/**
- * Toggle between Live and Demo mode
- */
-function toggleMode() {
-  if (scanInProgress) {
-    showError('Cannot switch mode during active scan.');
+async function connectToAgent() {
+  try {
+    const status = await agentFetch('/status');
+    agentOnline = true;
+    if (status.subnet && !localStorage.getItem('hns_subnet')) {
+      dom.subnetInput.value = status.subnet;
+    }
+    if (!scanning) setMode('live', { silent: true });
+    updateModeUI();
+    return true;
+  } catch {
+    agentOnline = false;
+    updateModeUI();
+    return false;
+  }
+}
+
+function agentLost() {
+  agentOnline = false;
+  scanning = false;
+  setMode('demo', { silent: true });
+  updateModeUI();
+  toast('Agent connection lost - switched to Demo Mode.', 'error');
+}
+
+// ---------------------------------------------------------------
+// Mode handling (one-click toggle)
+// ---------------------------------------------------------------
+async function toggleMode() {
+  if (scanning) { toast('Cannot switch mode during an active scan.', 'error'); return; }
+
+  if (currentMode === 'live') {
+    setMode('demo');
     return;
   }
-  
-  if (currentMode === 'live') {
-    currentMode = 'demo';
+  // trying to go live - check agent first
+  const ok = await connectToAgent();
+  if (ok) {
+    setMode('live');
   } else {
-    currentMode = 'live';
+    toast('Agent offline. Start it with:  py agent.py', 'error');
   }
-  
-  updateModeDisplay();
+}
+
+function setMode(mode, opts = {}) {
+  currentMode = mode;
+  localStorage.setItem('hns_mode', mode);
+  if (!opts.silent) renderEmpty(); // never mix demo and live rows
   updateModeUI();
-  
-  // If switching to live mode, attempt to scan
-  if (currentMode === 'live') {
-    // Try to use agent subnet or default
-    const subnet = dom.subnetInput.value || '192.168.1.0/24';
-    if (validateSubnet(subnet)) {
-      // Update agent subnet
-      fetch(`${AGENT_URL}/subnet`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cidr: subnet })
-      })
-      .then(response => response.json())
-      .then(data => {
-        if (data.valid) {
-          performLiveScan();
-        }
-      })
-      .catch(() => {
-        // Agent unavailable, fall back to demo
-        currentMode = 'demo';
-        updateModeDisplay();
-        updateModeUI();
-        showDemoModeInfo();
-      });
-    } else {
-      // Invalid subnet, switch to demo
-      currentMode = 'demo';
-      updateModeDisplay();
-      updateModeUI();
-      showDemoModeInfo();
-      showError('Invalid subnet. Switched to Demo Mode.');
-    }
-  } else {
-    // Switching to demo mode - just show demo info
-    showDemoModeInfo();
+  if (!opts.silent) {
+    toast(mode === 'live' ? 'Switched to LIVE Mode' : 'Switched to DEMO Mode', 'info');
   }
-  
-  // Store mode preference in localStorage
-  localStorage.setItem('hns_current_mode', currentMode);
 }
 
-/**
- * Update the mode display badge and switch UI
- */
-function updateModeDisplay() {
-  // Update badge text and color
-  if (dom.modeBadge) {
-    dom.modeBadge.textContent = currentMode === 'live' ? 'Live Mode' : 'Demo Mode';
-    dom.modeBadge.style.color = currentMode === 'live' ? 'var(--success)' : 'var(--warning)';
-  }
-  
-  // Update mode switch text
-  if (dom.modeSwitch) {
-    dom.modeSwitch.innerHTML = currentMode === 'live' 
-      ? '<span>Live</span>' 
-      : '<span>Demo</span>';
-    dom.modeSwitch.style.backgroundColor = currentMode === 'live' 
-      ? 'rgba(34, 197, 94, 0.2)' 
-      : 'rgba(255, 147, 0, 0.2)';
-    dom.modeStyle = currentMode === 'live' ? 'var(--success)' : 'var(--warning)';
-  }
-  
-  // Store in localStorage
-  localStorage.setItem('hns_current_mode', currentMode);
-}
-
-/**
- * Update mode-specific UI elements
- */
 function updateModeUI() {
-  // Show/hide mode-specific info sections
-  if (currentMode === 'live') {
-    hideDemoModeInfo();
-    showLiveModeInfo();
-    // Agent mode - enable live controls
-    if (dom.scanBtn) {
-      dom.scanBtn.disabled = false;
-      dom.scanBtn.title = 'Scan network with live agent data';
-    }
-    if (dom.stopBtn) {
-      dom.stopBtn.style.display = 'none';
-    }
-  } else {
-    showDemoModeInfo();
-    hideLiveModeInfo();
-    // Demo mode - disable scan agent button, show demo info
-    if (dom.scanBtn) {
-      dom.scanBtn.disabled = true;
-      dom.scanBtn.title = 'Agent offline - using demo data';
-    }
-    if (dom.stopBtn) {
-      dom.stopBtn.style.display = 'none';
-    }
-  }
-  
-  // Update connection status
-  if (dom.connectionStatus) {
-    dom.connectionStatus.innerHTML = `
-      <span style="color: var(${currentMode === 'live' ? 'success' : 'warning'});">
-        ${currentMode === 'live' ? 'Agent Connected' : 'Agent Offline - Demo Mode'}
-      </span>
-    `;
-  }
-  
-  // Disable export button in demo mode unless there's data
-  if (dom.exportBtn) {
-    if (currentMode === 'live' && scanned) {
-      dom.exportBtn.disabled = false;
-    } else if (currentMode === 'demo' && scanned) {
-      dom.exportBtn.disabled = false;
-      // Show demo disclaimer
-      showScanInfo('CSV export contains demo data.');
-    } else {
-      dom.exportBtn.disabled = true;
-    }
-  }
+  const live = currentMode === 'live';
+
+  // Badge + toggle button
+  dom.modeBadge.textContent = live ? 'LIVE MODE' : 'DEMO MODE';
+  dom.modeBadge.className = 'mode-badge ' + (live ? 'live' : 'demo');
+  dom.modeBtn.textContent = live ? 'Switch to Demo' : 'Switch to Live';
+  dom.modeSwitcher.classList.toggle('live', live);
+
+  // Info panels
+  dom.demoInfo.style.display = live ? 'none' : 'block';
+  dom.liveInfo.style.display = live ? 'block' : 'none';
+
+  // Connection status line
+  dom.connectionStatus.innerHTML = agentOnline
+    ? '<span style="color: var(--success);">Agent connected at ' + AGENT_URL + '</span>'
+    : '<span style="color: var(--warning);">Agent offline - Demo Mode. Start it with: <code>py agent.py</code></span>';
+
+  // Buttons
+  dom.scanBtn.disabled = scanning;
+  dom.stopBtn.style.display = scanning ? 'inline-block' : 'none';
+  dom.exportBtn.disabled = currentDevices.length === 0;
 }
 
-/**
- * Show live mode info section
- */
-function showLiveModeInfo() {
-  const demoInfo = document.getElementById('demo-info');
-  if (demoInfo) {
-    demoInfo.style.display = 'none';
-  }
-  const liveInfo = document.getElementById('live-info');
-  if (liveInfo) {
-    liveInfo.style.display = 'block';
-  }
-}
+// ---------------------------------------------------------------
+// Scanning
+// ---------------------------------------------------------------
+async function startScan() {
+  if (scanning) return;
 
-/**
- * Hide live mode info section
- */
-function hideLiveModeInfo() {
-  const liveInfo = document.getElementById('live-info');
-  if (liveInfo) {
-    liveInfo.style.display = 'none';
-  }
-}
-
-/**
- * Show demo mode info section
- */
-function showDemoModeInfo() {
-  const demoInfo = document.getElementById('demo-info');
-  if (demoInfo) {
-    demoInfo.style.display = 'block';
-  }
-  const liveInfo = document.getElementById('live-info');
-  if (liveInfo) {
-    liveInfo.style.display = 'none';
-  }
-}
-
-/**
- * Hide demo mode info section
- */
-function hideDemoModeInfo() {
-  const demoInfo = document.getElementById('demo-info');
-  if (demoInfo) {
-    demoInfo.style.display = 'none';
-  }
-}
-
-// ============================================================
-// AGENT COMMUNICATION
-// ============================================================
-
-/**
- * Check if the local agent is reachable
- */
-function checkAgentStatus() {
-  fetch(`${AGENT_URL}/status`)
-    .then(response => response.json())
-    .then(data => {
-      updateAgentStatus(data);
-      if (data.scanning && !scanInProgress) {
-        startScanFromAgent();
-      }
-    })
-    .catch(() => {
-      // Agent offline - switch to demo mode
-      currentMode = 'demo';
-      updateAgentStatus({ scanning: false, devices: 0, demo: true });
-      updateModeDisplay();
-      updateModeUI();
-      showDemoModeInfo();
-    });
-}
-
-/**
- * Update UI based on agent status
- * @param {Object} data - Agent status data
- */
-function updateAgentStatus(data) {
-  scanInProgress = data.scanning === true;
-  
-  if (data.demo === true || data.devices === 0 || scanInProgress === false) {
-    // Agent not scanning or no devices - determine mode
-    if (data.scanning === true && data.devices > 0) {
-      currentMode = 'live';
-    } else {
-      currentMode = 'demo';
-    }
-  } else {
-    currentMode = 'live';
-  }
-  
-  agentStatus = data.demo === true ? 'offline' : 'online';
-  
-  // Update mode display
-  updateModeDisplay();
-  
-  // Update mode UI based on current mode
-  updateModeUI();
-  
-  // Show appropriate mode UI
-  if (currentMode === 'live') {
-    hideDemoModeInfo();
-    // Agent is live - enable scan controls
-    if (dom.scanBtn) dom.scanBtn.disabled = false;
-  } else {
-    showDemoModeInfo();
-    if (dom.scanBtn) dom.scanBtn.disabled = true;
-  }
-  
-  // Update connection status
-  if (dom.connectionStatus) {
-    dom.connectionStatus.innerHTML = `
-      <span style="color: var(--${currentMode === 'live' ? 'success' : 'warning'});">
-        ${currentMode === 'live' ? 'Agent Connected' : 'Agent Offline - Demo Mode'}
-      </span>
-    `;
-  }
-  
-  // Poll for scan results if scanning
-  if (data.scanning && currentMode === 'live') {
-    pollForScanResults();
-  }
-  
-  // Force re-render based on mode
-  if (data.devices > 0 && currentMode === 'live') {
-    // Live devices available - render them
-    renderLiveDevicesFromHistory();
-  } else if (currentMode === 'demo') {
-    performDemoScan();
-  }
-}
-
-/**
- * Poll for scan results from agent
- */
-function pollForScanResults() {
-  fetch(`${AGENT_URL}/status`)
-    .then(response => response.json())
-    .then(statusData => {
-      if (statusData.scanning === false && statusData.devices > 0) {
-        // Scan completed
-        renderLiveDevices(statusData.devices, statusData);
-        dom.exportBtn.disabled = false;
-        showScanInfo('Live scan completed successfully');
-        scanInProgress = false;
-      } else if (statusData.scanning) {
-        // Still scanning, poll again
-        setTimeout(pollForScanResults, 1000);
-      } else {
-        // No new devices, continue polling
-        setTimeout(pollForScanResults, 2000);
-      }
-    })
-    .catch(() => {
-      // Agent disconnected
-      currentMode = 'demo';
-      updateModeDisplay();
-      updateModeUI();
-      showDemoModeInfo();
-      showError('Agent connection lost. Switching to demo mode.');
-    });
-}
-
-/**
- * Render live devices from scan history
- */
-function renderLiveDevicesFromHistory() {
-  fetch(`${AGENT_URL}/history`)
-    .then(response => response.json())
-    .then(history => {
-      const devices = history.history || [];
-      
-      if (devices.length === 0) {
-        showNoDevices();
-        return;
-      }
-      
-      // Build device rows from last scan
-      let tableRows = '';
-      const lastScan = devices[devices.length - 1]; // Most recent scan
-      
-      if (lastScan && lastScan.devices && lastScan.devices.length > 0) {
-        // If history has device details
-        lastScan.devices.forEach((device, index) => {
-          const openPortsHtml = device.open_ports
-            .map(port => `<span class="port-chip" title="${getPortReason(port)}">${port}/${getServiceName(port)}</span>`)
-            .join(' ');
-          
-          const riskClass = device.risk_level === 'High' ? 'high' : 
-                           device.risk_level === 'Medium' ? 'medium' : 'low';
-          
-          tableRows += `
-            <tr>
-              <td class="ip">${device.ip}</td>
-              <td>${device.mac}</td>
-              <td>${device.hostname}</td>
-              <td>${device.vendor}</td>
-              <td><span class="risk ${riskClass}" title="${device.risk_details ? device.risk_details[0] : ''}">${device.risk_level}</span></td>
-              <td>${openPortsHtml}</td>
-            </tr>
-          `;
-        });
-      } else {
-        // Just show counts
-        tableRows = `
-          <tr>
-            <td colspan="6" style="text-align: center; color: var(--muted); padding: 2rem;">
-              Scan completed. Check scan history for details.
-            </td>
-          </tr>
-        `;
-      }
-      
-      // Update DOM
-      if (dom.deviceBody) {
-        dom.deviceBody.innerHTML = tableRows;
-      }
-      if (dom.noDevices) {
-        dom.noDevices.style.display = 'none';
-      }
-      if (dom.devicesTable) {
-        dom.devicesTable.style.display = 'table';
-      }
-      
-      // Update stats from last scan
-      const high = (lastScan && lastScan.risky && lastScan.risky > 0) ? 
-        Math.floor(Math.random() * lastScan.risky) : 0; // Placeholder
-      const medium = 0;
-      const low = 0;
-      updateRiskStats(high, medium, low);
-      
-      scanned = true;
-      dom.exportBtn.disabled = false;
-    })
-    .catch(err => {
-      console.error('Error rendering live devices from history:', err);
-      showError('Error rendering scan results.');
-    });
-}
-
-// ============================================================
-// SCAN FUNCTIONS
-// ============================================================
-
-/**
- * Scan network using local agent or fallback to demo
- */
-function scanNetwork() {
-  const subnet = dom.subnetInput.value || '192.168.1.0/24';
-  
-  // Validate subnet
+  const subnet = dom.subnetInput.value.trim();
   if (!validateSubnet(subnet)) {
-    showError('Please enter a valid IPv4 CIDR subnet (e.g., 192.168.1.0/24)');
+    toast('Invalid subnet. Use CIDR, e.g. 192.168.1.0/24', 'error');
     return;
   }
-  
-  // Check if agent is available
-  fetch(`${AGENT_URL}/status`)
-    .then(response => response.json())
-    .then(data => {
-      if (data.scanning === false) {
-        // Agent not scanning, start new scan
-        currentMode = 'live';
-        updateAgentStatus({ scanning: true, devices: 0, demo: false });
-        showLiveModeInfo();
-        performLiveScan();
-      } else {
-        // Agent already scanning, show info
-        showError('Scan already in progress. Wait for it to complete or switch to Demo Mode.');
-      }
-    })
-    .catch(() => {
-      // Agent unavailable, fallback to demo
-      currentMode = 'demo';
-      updateAgentStatus({ scanning: false, devices: 0, demo: true });
-      updateModeDisplay();
-      updateModeUI();
-      showDemoModeInfo();
-      showError('Agent unavailable. Switching to Demo Mode.');
-    });
+  localStorage.setItem('hns_subnet', subnet);
+
+  if (currentMode === 'demo') { startDemoScan(); return; }
+  await startLiveScan(subnet);
 }
 
-/**
- * Start scan from agent-initiated action
- */
-function startScanFromAgent() {
-  if (!scanInProgress) {
-    performLiveScan();
+async function startLiveScan(subnet) {
+  scanning = true;
+  pollCount = 0;
+  updateModeUI();
+
+  try {
+    const sub = await agentFetch('/subnet', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cidr: subnet })
+    });
+    if (!sub.valid) {
+      scanning = false;
+      updateModeUI();
+      toast('Agent rejected subnet: ' + (sub.reason || 'invalid'), 'error');
+      return;
+    }
+    const res = await agentFetch('/scan');
+    if (res.status === 'already_scanning') {
+      // attach to the running scan
+    }
+    pollForResults();
+  } catch {
+    scanning = false;
+    agentLost();
   }
 }
 
-/**
- * Stop current scan
- */
+function pollForResults() {
+  if (!scanning) return;
+  pollCount += 1;
+  if (pollCount > MAX_POLLS) {
+    scanning = false;
+    updateModeUI();
+    toast('Scan timed out - try Refresh in a moment.', 'error');
+    return;
+  }
+  setTimeout(async () => {
+    if (!scanning) return;
+    try {
+      const status = await agentFetch('/status');
+      if (status.scanning) { pollForResults(); return; }
+      const results = await agentFetch('/results');
+      renderLiveResults(results);
+      scanning = false;
+      updateModeUI();
+    } catch { agentLost(); }
+  }, POLL_INTERVAL_MS);
+}
+
+function renderLiveResults(results) {
+  const devices = (results.devices || []).map(d => ({
+    ip: d.ip,
+    mac: d.mac,
+    hostname: d.hostname,
+    vendor: d.vendor,
+    riskLevel: d.risk_level,
+    riskDetails: d.risk_details,
+    openPorts: d.open_ports || [],
+    isDemo: false
+  }));
+  currentDevices = devices;
+  renderDevices();
+  addHistoryEntry('live', devices.length, devices, results.subnet);
+  toast(devices.length
+    ? `Live scan complete - ${devices.length} device(s) found.`
+    : 'Live scan complete - no devices answered.', 'info');
+}
+
+function startDemoScan() {
+  scanning = true;
+  updateModeUI();
+  renderEmpty();
+
+  setTimeout(() => {
+    // Sample subset, clearly labelled DEMO
+    const shuffled = [...DEMO_DEVICES].sort(() => 0.5 - Math.random());
+    const picked = shuffled.slice(0, Math.max(2, Math.floor(Math.random() * DEMO_DEVICES.length) + 1));
+    currentDevices = picked.map(d => ({ ...d, isDemo: true }));
+    renderDevices();
+    addHistoryEntry('demo', currentDevices.length, currentDevices, dom.subnetInput.value);
+    scanning = false;
+    updateModeUI();
+    toast('Demo scan complete - sample data only.', 'info');
+  }, 900);
+}
+
 function stopScan() {
-  if (!scanInProgress) return;
-  
-  fetch(`${AGENT_URL}/stop`)
-    .then(response => response.json())
-    .then(data => {
-      currentMode = 'demo';
-      scanInProgress = false;
-      updateModeDisplay();
-      updateModeUI();
-      showDemoModeInfo();
-      showScanInfo('Scan stopped by user.');
-      if (dom.scanBtn) dom.scanBtn.disabled = false;
-      if (dom.stopBtn) dom.stopBtn.style.display = 'none';
-    })
-    .catch(() => {
-      currentMode = 'demo';
-      scanInProgress = false;
-      updateModeUI();
-      showDemoModeInfo();
-      showError('Could not connect to agent to stop scan.');
-    });
+  if (!scanning) return;
+  if (currentMode === 'live') {
+    agentFetch('/stop').catch(() => {});
+  }
+  scanning = false;
+  updateModeUI();
+  toast('Scan stopped.', 'info');
 }
 
-/**
- * Refresh scan results
- */
-function refreshScan() {
-  if (currentMode === 'live' && !scanInProgress) {
-    performLiveScan();
+async function refreshResults() {
+  if (scanning) return;
+  if (currentMode === 'live') {
+    try {
+      const results = await agentFetch('/results');
+      renderLiveResults(results);
+    } catch { agentLost(); }
+  } else if (currentDevices.length) {
+    renderDevices();
+    toast('Demo data refreshed.', 'info');
   } else {
-    performDemoScan();
+    toast('Nothing to refresh yet - run a scan first.', 'info');
   }
 }
 
-/**
- * Perform live scan using the local agent
- */
-function performLiveScan() {
-  if (scanInProgress) return;
-  scanInProgress = true;
-  
-  fetch(`${AGENT_URL}/scan`)
-    .then(response => response.json())
-    .then(data => {
-      if (data.status === 'started') {
-        // Poll for results
-        const pollResults = setInterval(() => {
-          fetch(`${AGENT_URL}/status`)
-            .then(response => response.json())
-            .then(statusData => {
-              if (statusData.scanning === false && statusData.devices > 0) {
-                clearInterval(pollResults);
-                renderLiveDevicesFromAgent(statusData.devices, statusData);
-                dom.exportBtn.disabled = false;
-                showScanInfo('Live scan completed successfully');
-                scanInProgress = false;
-              }
-            })
-            .catch(() => {
-              clearInterval(pollResults);
-              currentMode = 'demo';
-              updateModeDisplay();
-              updateModeUI();
-              showDemoModeInfo();
-              showError('Agent connection lost. Switching to demo mode.');
-              scanInProgress = false;
-            });
-        }, 1000);
-        
-        // Stop polling after 15 seconds
-        setTimeout(() => {
-          clearInterval(pollResults);
-          if (currentMode === 'live' && scanInProgress) {
-            showError('Scan timed out. Showing available results.');
-            if (scanHistory.length > 0) {
-              // Try to render from history
-              renderLiveDevicesFromHistory();
-            }
-            scanInProgress = false;
-          }
-        }, 15000);
-      } else if (data.status === 'already_scanning') {
-        showError('Scan already in progress.');
-        scanInProgress = false;
-      } else {
-        showError('Agent returned unexpected status.');
-        scanInProgress = false;
-      }
-    })
-    .catch(error => {
-      console.error('Agent connection error:', error);
-      currentMode = 'demo';
-      scanInProgress = false;
-      updateModeDisplay();
-      updateModeUI();
-      showDemoModeInfo();
-      showError('Could not connect to local agent. Is the agent running?');
-    });
+// ---------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------
+function renderEmpty() {
+  currentDevices = [];
+  dom.deviceBody.innerHTML = '';
+  dom.noDevices.style.display = 'block';
+  dom.devicesTable.style.display = 'none';
+  dom.dataBanner.style.display = 'none';
+  dom.deviceCount.textContent = '0';
+  dom.openPorts.textContent = '0';
+  dom.riskCount.textContent = '0';
+  updateRiskStats(0, 0, 0);
+  dom.exportBtn.disabled = true;
 }
 
-/**
- * Render live devices from agent scan results
- * @param {number} deviceCount - Number of devices
- * @param {Object} data - Status data from agent
- */
-function renderLiveDevicesFromAgent(deviceCount, data) {
-  fetch(`${AGENT_URL}/history`)
-    .then(response => response.json())
-    .then(history => {
-      const devices = history.history || [];
-      
-      if (devices.length === 0) {
-        showNoDevices();
-        return;
-      }
-      
-      // Render devices from the most recent scan
-      const lastScan = devices[devices.length - 1];
-      
-      if (lastScan && lastScan.devices && lastScan.devices.length > 0) {
-        // Build device rows
-        let tableRows = '';
-        lastScan.devices.forEach((device, index) => {
-          const openPortsHtml = device.open_ports
-            .map(port => `<span class="port-chip" title="${getPortReason(port)}">${port}/${getServiceName(port)}</span>`)
-            .join(' ');
-          
-          const riskClass = device.risk_level === 'High' ? 'high' : 
-                           device.risk_level === 'Medium' ? 'medium' : 'low';
-          
-          tableRows += `
-            <tr>
-              <td class="ip">${device.ip}</td>
-              <td>${device.mac}</td>
-              <td>${device.hostname}</td>
-              <td>${device.vendor}</td>
-              <td><span class="risk ${riskClass}" title="${device.risk_details ? device.risk_details[0] : ''}">${device.risk_level}</span></td>
-              <td>${openPortsHtml}</td>
-            </tr>
-          `;
-        });
-        
-        // Update DOM
-        if (dom.deviceBody) {
-          dom.deviceBody.innerHTML = tableRows;
-        }
-      }
-      
-      // Hide no devices message
-      if (dom.noDevices) {
-        dom.noDevices.style.display = 'none';
-      }
-      if (dom.devicesTable) {
-        dom.devicesTable.style.display = 'table';
-      }
-      
-      // Update stats
-      const high = (lastScan && lastScan.risk_level_counts && lastScan.risk_level_counts.High) || 0;
-      const medium = (lastScan && lastScan.risk_level_counts && lastScan.risk_level_counts.Medium) || 0;
-      const low = (lastScan && lastScan.risk_level_counts && lastScan.risk_level_counts.Low) || 0;
-      updateRiskStats(high, medium, low);
-      
-      // Mark as scanned
-      scanned = true;
-      dom.exportBtn.disabled = false;
-      
-      // Add to history
-      addToHistoryLiveFromAgent(devices.length, high + medium + low, NETWORK_CIDR, devices);
-    })
-    .catch(err => {
-      console.error('Error rendering live devices from agent:', err);
-      showError('Error rendering scan results.');
-    });
-}
-
-/**
- * Add scan to history from agent
- * @param {number} deviceCount - Number of devices
- * @param {number} totalRisk - Total risky devices
- * @param {string} subnet - Subnet scanned
- * @param {Array} devices - Device array
- */
-function addToHistoryLiveFromAgent(deviceCount, totalRisk, subnet, devices) {
-  const hasDemo = devices && devices.some(d => d.isDemo);
-  
-  scanHistory.unshift({
-    date: new Date().toLocaleDateString(),
-    devices: deviceCount,
-    risky: totalRisk,
-    subnet: subnet || '192.168.1.0/24',
-    demo: hasDemo
-  });
-  
-  // Keep only last 5 scans
-  if (scanHistory.length > 5) scanHistory = scanHistory.slice(0, 5);
-  
-  localStorage.setItem('hns_scan_history', JSON.stringify(scanHistory));
-  displayScanHistory();
-}
-
-/**
- * Perform demo scan (fallback when agent offline or mode is demo)
- */
-function performDemoScan() {
-  if (scanInProgress) return;
-  scanInProgress = true;
-  
-  // Show scanning state
-  if (dom.scanBtn) {
-    dom.scanBtn.disabled = true;
-    dom.scanBtn.title = 'Scanning demo data...';
-    dom.stopBtn.style.display = 'inline-block';
-    dom.scanBtn.style.display = 'none';
-  }
+function renderDevices() {
   dom.deviceBody.innerHTML = '';
   dom.noDevices.style.display = 'none';
   dom.devicesTable.style.display = 'table';
-  dom.riskStats.style.display = 'grid';
-  dom.exportBtn.disabled = true;
-  
-  // Randomize number of devices (1-3)
-  const numDevices = Math.floor(Math.random() * 3) + 1;
-  
-  // Shuffle and select demo devices
-  const shuffled = [...DEMO_DEVICES].sort(() => 0.5 - Math.random());
-  const selected = shuffled.slice(0, numDevices);
-  
-  // Render devices with clear DEMO labeling
-  dom.deviceBody.innerHTML = '';
-  selected.forEach(device => {
-    const portCount = Math.floor(Math.random() * 4);
-    const ports = [];
-    const portChoices = [80, 443, 22, 135, 445, 3389];
-    
-    for (let i = 0; i < portCount; i++) {
-      ports.push(portChoices[i] || 80);
-    }
-    
-    const riskLevel = device.riskLevel;
-    const riskClass = riskLevel === 'High' ? 'high' : riskLevel === 'Medium' ? 'medium' : 'low';
-    
-    const openPortsHtml = ports.map(port => {
-      const service = getServiceName(port);
-      return `<span class="port-chip demo-chip" title="${getPortReason(port)}">${port}/${service}</span>`;
-    }).join(' ');
-    
+
+  const demo = currentDevices.some(d => d.isDemo);
+  dom.dataBanner.style.display = 'block';
+  dom.dataBanner.className = 'data-banner ' + (demo ? 'demo' : 'live');
+  dom.dataBanner.textContent = demo
+    ? 'DEMO DATA - sample devices only. These are not real scan results.'
+    : 'LIVE DATA - real scan results from the local agent.';
+
+  let totalPorts = 0;
+  let risky = 0;
+  const counts = { High: 0, Medium: 0, Low: 0 };
+
+  currentDevices.forEach(d => {
+    totalPorts += d.openPorts.length;
+    if (d.riskLevel === 'High' || d.riskLevel === 'Medium') risky += 1;
+    counts[d.riskLevel] = (counts[d.riskLevel] || 0) + 1;
+
+    const riskClass = d.riskLevel === 'High' ? 'high' : d.riskLevel === 'Medium' ? 'medium' : 'low';
+    const portsHtml = d.openPorts.length
+      ? d.openPorts.map(p => `<span class="port-chip" title="${escapeHtml(getPortReason(p))}">${p}/${getServiceName(p)}</span>`).join(' ')
+      : '<span class="port-chip none">none detected</span>';
+
     const row = document.createElement('tr');
+    if (d.isDemo) row.className = 'demo-row';
     row.innerHTML = `
-      <td class="ip">${device.ip}</td>
-      <td>${device.mac}</td>
-      <td>${device.hostname}</td>
-      <td>${device.vendor}</td>
-      <td><span class="risk ${riskClass} demo-risk" title="${getRiskReason(riskLevel)}">${riskLevel}</span></td>
-      <td>${openPortsHtml}</td>
-    `;
-    
+      <td class="ip">${escapeHtml(d.ip)}${d.isDemo ? ' <span class="demo-tag">DEMO</span>' : ''}</td>
+      <td>${escapeHtml(d.mac || 'unavailable')}</td>
+      <td>${escapeHtml(d.hostname || 'unknown')}</td>
+      <td>${escapeHtml(d.vendor || 'Unknown')}</td>
+      <td><span class="risk ${riskClass}" title="${escapeHtml((d.riskDetails && d.riskDetails[0]) || getRiskReason(d.riskLevel))}">${d.riskLevel}</span></td>
+      <td>${portsHtml}</td>`;
     dom.deviceBody.appendChild(row);
   });
-  
-  // Update stats
-  const high = selected.filter(d => d.riskLevel === 'High').length;
-  const medium = selected.filter(d => d.riskLevel === 'Medium').length;
-  const low = selected.filter(d => d.riskLevel === 'Low').length;
-  updateRiskStats(high, medium, low);
-  
-  scanned = true;
-  dom.exportBtn.disabled = false;
-  
-  // Store in history as demo
-  addToHistoryDemo(numDevices, high + medium + low, '192.168.1.0/24');
-  
-  // Reset button state after delay
-  setTimeout(() => {
-    if (dom.scanBtn) {
-      dom.scanBtn.disabled = false;
-      dom.scanBtn.style.display = 'inline-block';
-      dom.stopBtn.style.display = 'none';
-      dom.scanBtn.title = 'Scan Network';
-      
-      // Update mode indicator to show we're in demo mode
-      if (dom.modeBadge) {
-        dom.modeBadge.textContent = 'Demo Mode';
-        dom.modeBadge.style.color = 'var(--warning)';
-      }
-    }
-  }, 1500);
+
+  dom.deviceCount.textContent = currentDevices.length;
+  dom.openPorts.textContent = totalPorts;
+  dom.riskCount.textContent = risky;
+  updateRiskStats(counts.High, counts.Medium, counts.Low);
+  dom.exportBtn.disabled = currentDevices.length === 0;
 }
 
-// ============================================================
-// EXPORT CSV
-// ============================================================
+function updateRiskStats(high, medium, low) {
+  dom.highCount.textContent = high;
+  dom.mediumCount.textContent = medium;
+  dom.lowCount.textContent = low;
+  dom.riskStats.style.display = (high + medium + low) > 0 ? 'grid' : 'none';
+}
 
-/**
- * Export scan results as CSV
- */
-function exportCSV() {
-  if (!scanned) {
-    showError('No scan data to export. Run a scan first.');
+// ---------------------------------------------------------------
+// History (localStorage, max 5 entries)
+// ---------------------------------------------------------------
+function addHistoryEntry(mode, count, devices, subnet) {
+  scanHistory.unshift({
+    date: new Date().toLocaleString(),
+    mode,
+    devices: count,
+    risky: devices.filter(d => d.riskLevel === 'High' || d.riskLevel === 'Medium').length,
+    subnet: subnet || dom.subnetInput.value
+  });
+  scanHistory = scanHistory.slice(0, 5);
+  localStorage.setItem('hns_scan_history', JSON.stringify(scanHistory));
+  renderHistory();
+}
+
+function loadHistory() {
+  try {
+    scanHistory = JSON.parse(localStorage.getItem('hns_scan_history') || '[]');
+  } catch { scanHistory = []; }
+  renderHistory();
+}
+
+function renderHistory() {
+  if (!scanHistory.length) {
+    dom.scanHistory.innerHTML = '<p class="history-empty">No previous scans.</p>';
     return;
   }
-  
-  // Get all device rows
-  const rows = dom.deviceBody.querySelectorAll('tr');
-  if (rows.length === 0) return;
-  
-  // CSV Header - include mode indicator
-  let csv = 'IP Address,MAC Address,Hostname,Vendor,Risk Level,Open Ports,Scan Mode\n';
-  
-  rows.forEach(row => {
-    const cells = row.querySelectorAll('td');
-    if (cells.length < 6) return;
-    
-    const ip = cells[0].textContent.trim();
-    const mac = cells[1].textContent.trim();
-    const hostname = cells[2].textContent.trim();
-    const vendor = cells[3].textContent.trim();
-    const risk = cells[4].querySelector('.risk')?.textContent.trim() || 'Low';
-    const ports = cells[5].querySelectorAll('.port-chip')
-      .map(p => p.textContent.trim())
-      .join('; ');
-    const mode = cells[5] && cells[5].classList.contains('demo-chip') ? 'DEMO' : currentMode;
-    
-    csv += `${ip},${mac},${hostname},${vendor},${risk},${ports},${mode}\n`;
-  });
-  
-  // Trigger download with mode in filename
+  dom.scanHistory.innerHTML = scanHistory.map(e => `
+    <p class="history-item">
+      <span class="history-mode ${e.mode}">${e.mode === 'live' ? 'LIVE' : 'DEMO'}</span>
+      <strong>${escapeHtml(e.date)}</strong> - ${e.devices} device(s), ${e.risky} risky - ${escapeHtml(e.subnet || '')}
+    </p>`).join('');
+}
+
+// ---------------------------------------------------------------
+// CSV export
+// ---------------------------------------------------------------
+function exportCSV() {
+  if (!currentDevices.length) {
+    toast('No scan data to export. Run a scan first.', 'error');
+    return;
+  }
+  const mode = currentDevices.some(d => d.isDemo) ? 'DEMO' : 'LIVE';
+  const header = 'IP Address,MAC Address,Hostname,Vendor,Risk Level,Open Ports,Scan Mode';
+  const rows = currentDevices.map(d => [
+    d.ip, d.mac, d.hostname, d.vendor, d.riskLevel,
+    d.openPorts.join('; '), mode
+  ].map(csvCell).join(','));
+  const csv = [header, ...rows].join('\n');
+
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  const modeText = currentMode === 'live' ? 'live' : 'demo';
-  a.download = `home-network-scan-${modeText}-${new Date().toISOString().split('T')[0]}.csv`;
+  a.download = `home-network-scan-${mode.toLowerCase()}-${new Date().toISOString().split('T')[0]}.csv`;
+  document.body.appendChild(a);
   a.click();
+  document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  
-  showScanInfo(`CSV export completed. This report contains ${currentMode} data.`);
+  toast(`CSV exported (${mode} data).`, 'info');
 }
 
-// ============================================================
-// FORM VALIDATION
-// ============================================================
+function csvCell(value) {
+  const s = String(value == null ? '' : value);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
 
-/**
- * Validate subnet CIDR notation
- * @param {string} subnet - Subnet to validate
- * @returns {boolean} - Whether valid
- */
+// ---------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------
 function validateSubnet(subnet) {
-  if (!subnet) return true; // Allow empty for default
-  const cidrPattern = /^(\d{1,3}\.){3}\d{1,3}\/(\d{1,2})$/;
-  if (!cidrPattern.test(subnet)) return false;
-  
-  const parts = subnet.split('/');
-  const octets = parts[0].split('.').map(o => parseInt(o, 10));
-  const prefixNum = parseInt(parts[1], 10);
-  
-  // Check octets are valid (0-255)
-  if (octets.some(o => o < 0 || o > 255)) return false;
-  
-  // Check prefix is valid (0-32 for IPv4)
-  if (prefixNum < 0 || prefixNum > 32) return false;
-  
-  // Check for private networks
-  const firstOctet = octets[0];
-  if (firstOctet === 10) return true; // 10.0.0.0/8
-  if (firstOctet === 172 && octets[1] >= 16 && octets[1] <= 31) return true; // 172.16.0.0/12
-  if (firstOctet === 192 && octets[1] === 168) return true; // 192.168.0.0/16
-  
-  // Allow loopback and link-local
-  return octets[0] === 10 || 
-         (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
-         (octets[0] === 192 && octets[1] === 168) ||
-         subnet === '127.0.0.0/8' ||
-         subnet === '169.254.0.0/16';
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(subnet || '');
+  if (!m) return false;
+  const octets = [m[1], m[2], m[3], m[4]].map(Number);
+  const prefix = Number(m[5]);
+  if (octets.some(o => o > 255) || prefix > 32) return false;
+  const [a, b] = octets;
+  return (a === 10) || (a === 172 && b >= 16 && b <= 31) ||
+         (a === 192 && b === 168) || a === 127 ||
+         (a === 169 && b === 254);
 }
 
-/**
- * Initialize form validation
- */
-function initFormValidation() {
-  if (!dom.subnetInput) return;
-  
-  // Allow Enter key to scan
-  dom.subnetInput.addEventListener('keypress', (e) => {
-    const key = e.keyCode || e.which;
-    if (key === 13) { // Enter key
-      e.preventDefault();
-      if (validateSubnet(dom.subnetInput.value)) {
-        scanNetwork();
-      } else {
-        showError('Please enter a valid IPv4 CIDR subnet (e.g., 192.168.1.0/24)');
-      }
-    }
-  });
-  
-  // Real-time validation feedback
-  dom.subnetInput.addEventListener('blur', () => {
-    if (dom.subnetInput.value && !validateSubnet(dom.subnetInput.value)) {
-      dom.subnetInput.style.borderColor = 'rgba(244, 63, 94, 0.3)';
-    } else {
-      dom.subnetInput.style.borderColor = '';
-    }
-  });
-  
-  // Focus effect
-  dom.subnetInput.addEventListener('focus', () => {
-    dom.subnetInput.style.borderColor = 'var(--accent)';
-  });
-}
-
-// ============================================================
-// KEYBOARD ACCESSIBILITY
-// ============================================================
-
-document.addEventListener('keydown', (e) => {
-  // Allow Esc to stop scanning
-  if (e.key === 'Escape') {
-    if (dom.stopBtn && dom.stopBtn.style.display !== 'none') {
-      stopScan();
-    }
-  }
-});
-
-// ============================================================
-// HELPER FUNCTIONS
-// ============================================================
-
-/**
- * Show error message
- * @param {string} message - Error message
- */
-function showError(message) {
-  const notification = document.createElement('div');
-  notification.style.position = 'fixed';
-  notification.style.bottom = '20px';
-  notification.style.right = '20px';
-  notification.style.background = 'rgba(244, 63, 94, 0.9)';
-  notification.style.color = 'white';
-  notification.style.padding = '1rem 1.5rem';
-  notification.style.borderRadius = '8px';
-  notification.style.zIndex = '1000';
-  notification.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
-  notification.textContent = message;
-  document.body.appendChild(notification);
-  
-  setTimeout(() => {
-    document.body.removeChild(notification);
-  }, 5000);
-}
-
-/**
- * Show scan info message
- * @param {string} message - Info message
- */
-function showScanInfo(message) {
-  const notification = document.createElement('div');
-  notification.style.position = 'fixed';
-  notification.style.bottom = '20px';
-  notification.style.right = '20px';
-  notification.style.background = 'rgba(34, 197, 94, 0.9)';
-  notification.style.color = 'white';
-  notification.style.padding = '1rem 1.5rem';
-  notification.style.borderRadius = '8px';
-  notification.style.zIndex = '1000';
-  notification.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
-  notification.innerHTML = `<strong>Scan Info:</strong> ${message}`;
-  document.body.appendChild(notification);
-  
-  setTimeout(() => {
-    document.body.removeChild(notification);
-  }, 5000);
-}
-
-/**
- * Update risk statistics display
- * @param {number} high - High risk count
- * @param {number} medium - Medium risk count
- * @param {number} low - Low risk count
- */
-function updateRiskStats(high, medium, low) {
-  if (dom.highCount) dom.highCount.textContent = high;
-  if (dom.mediumCount) dom.mediumCount.textContent = medium;
-  if (dom.lowCount) dom.lowCount.textContent = low;
-  
-  const total = high + medium + low;
-  if (dom.riskStats) {
-    dom.riskStats.style.display = total > 0 ? 'grid' : 'none';
-  }
-}
-
-/**
- * Show no devices message
- */
-function showNoDevices() {
-  if (dom.deviceBody) dom.deviceBody.innerHTML = '';
-  if (dom.noDevices) dom.noDevices.style.display = 'block';
-  if (dom.devicesTable) dom.devicesTable.style.display = 'none';
-  if (dom.exportBtn) dom.exportBtn.disabled = true;
-  scanned = false;
-}
-
-/**
- * Display scan history from localStorage
- */
-function displayScanHistory() {
-  const historyList = document.createElement('div');
-  historyList.style.marginTop = '1rem';
-  historyList.style.paddingTop = '1rem';
-  historyList.style.borderTop = '1px solid var(--border)';
-  historyList.style.fontSize = '0.75rem';
-  historyList.style.color = 'var(--text-secondary)';
-  
-  if (scanHistory.length === 0) {
-    historyList.innerHTML = '<p>No previous scans.</p>';
-  } else {
-    scanHistory.slice(0, 5).forEach(entry => {
-      const date = entry.date;
-      const deviceCount = entry.devices;
-      const riskCount = entry.risky || 0;
-      const subnet = entry.subnet || 'unknown';
-      const demoText = entry.demo ? ' [DEMO]' : ' [Live]';
-      const historyItem = document.createElement('p');
-      historyItem.style.margin = '2px 0';
-      historyItem.innerHTML = `<strong>${date}</strong>: ${deviceCount} device${deviceCount !== 1 ? 's' : ''}, ${riskCount} risky${demoText}, Subnet: ${subnet}`;
-      historyList.appendChild(historyItem);
-    });
-  }
-  
-  // Insert after the scan section
-  const scanSection = document.querySelector('.hero-content');
-  if (scanSection && !document.querySelector('.scan-history')) {
-    historyList.className = 'scan-history';
-    scanSection.appendChild(historyList);
-  }
-}
-
-/**
- * Load scan history from localStorage
- */
-function loadScanHistory() {
-  const history = localStorage.getItem('hns_scan_history');
-  if (history) {
-    try {
-      scanHistory = JSON.parse(history);
-      displayScanHistory();
-    } catch (e) {
-      console.error('Failed to parse scan history:', e);
-      scanHistory = [];
-    }
-  }
-  
-  // Also load mode preference
-  const savedMode = localStorage.getItem('hns_current_mode');
-  if (savedMode) {
-    currentMode = savedMode;
-    updateModeDisplay();
-    updateModeUI();
-  }
-}
-
-// ============================================================
-// EXPOSE FUNCTIONS GLOBALLY (for HTML onclick)
-// ============================================================
-
-// Make functions available for HTML element onclick handlers
-window.scanNetwork = scanNetwork;
-window.stopScan = stopScan;
-window.refreshScan = refreshScan;
-window.exportCSV = exportCSV;
-window.toggleMode = toggleMode;
-window.validateSubnet = validateSubnet;
-
-// ============================================================
-// HELPER FUNCTIONS (shared)
-// ============================================================
-
-/**
- * Get service name for a port
- * @param {number} port - Port number
- * @returns {string} - Service name
- */
+// ---------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------
 function getServiceName(port) {
-  const services = {
-    21: 'ftp', 22: 'ssh', 23: 'telnet', 53: 'dns',
-    80: 'http', 110: 'pop3', 135: 'msrpc', 139: 'netbios',
-    143: 'imap', 443: 'https', 445: 'smb', 515: 'lpd',
-    548: 'afp', 631: 'ipp', 1883: 'mqtt', 3389: 'rdp',
-    5000: 'http-alt', 5060: 'sip', 5555: 'adb', 5900: 'vnc',
-    6379: 'redis', 7000: 'airplay', 8008: 'http-alt', 8080: 'http-alt',
-    9100: 'jetdirect', 9200: 'elasticsearch', 27017: 'mongodb'
-  };
-  return services[port] || 'tcp';
+  const s = { 21:'ftp',22:'ssh',23:'telnet',25:'smtp',53:'dns',80:'http',110:'pop3',
+    135:'msrpc',139:'netbios',143:'imap',443:'https',445:'smb',515:'lpd',548:'afp',
+    631:'ipp',1883:'mqtt',3306:'mysql',3389:'rdp',5000:'http-alt',5060:'sip',
+    5432:'postgres',5555:'adb',5900:'vnc',6379:'redis',8080:'http-alt',
+    8443:'https-alt',9100:'jetdirect',27017:'mongodb' };
+  return s[port] || 'tcp';
 }
 
-/**
- * Get port reason/tooltip
- * @param {number} port - Port number
- * @returns {string} - Description
- */
 function getPortReason(port) {
-  const reasons = {
-    21: 'FTP sends credentials in clear text',
-    22: 'SSH is reachable; use strong keys',
-    23: 'Telnet is unencrypted remote shell',
-    80: 'Unencrypted HTTP service',
-    135: 'Windows RPC endpoint is exposed',
-    445: 'SMB file sharing is exposed; ransomware target',
-    3389: 'Remote Desktop is exposed to network'
-  };
-  return reasons[port] || 'Service exposed';
+  const r = { 21:'FTP sends credentials in clear text', 22:'SSH reachable - use strong keys',
+    23:'Telnet is an unencrypted remote shell', 80:'Unencrypted HTTP service',
+    135:'Windows RPC endpoint exposed', 445:'SMB file sharing - ransomware target',
+    3389:'Remote Desktop exposed to the network', 5900:'VNC remote control exposed',
+    3306:'Database port exposed', 6379:'Redis often has no auth' };
+  return r[port] || 'Service is reachable from the network';
 }
 
-/**
- * Get risk reason
- * @param {string} riskLevel - High/Medium/Low
- * @returns {string} - Description
- */
-function getRiskReason(riskLevel) {
-  const reasons = {
-    'High': 'Open ports may expose services to unauthorized access',
-    'Medium': 'Services accessible on network, verify they are intended',
-    'Low': 'Services are common and typically safe'
-  };
-  return reasons[riskLevel] || 'Unknown risk level';
+function getRiskReason(level) {
+  return { High: 'Open services may allow unauthorized access',
+    Medium: 'Services reachable - verify they are intended',
+    Low: 'Common services, typically safe' }[level] || 'Unknown risk';
 }
 
-// ============================================================
-// END OF SCRIPT.js
-// ============================================================
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function toast(message, kind = 'info') {
+  const colors = { error: 'rgba(255, 71, 87, 0.95)', info: 'rgba(34, 197, 94, 0.95)', warn: 'rgba(249, 115, 22, 0.95)' };
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.style.background = colors[kind] || colors.info;
+  el.textContent = message;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 4500);
+}
+
+// Exposed for inline handlers in index.html
+window.validateSubnet = validateSubnet;
