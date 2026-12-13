@@ -1,0 +1,30 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.env/
+.venv/
+venv/
+env/
+
+# PyInstaller
+*.manifest
+*.exe
+*.dll
+*.app
+
+# GitHub Pages (if using for Python backend)
+/site
+
+# Jupyter notebook
+.ipynb_checkpoints
+
+# IDE specific
+.vscode/
+.idea/
+
+# OS specific
+.DS_Store
+Thumbs.db

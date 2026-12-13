@@ -1,0 +1,37 @@
+name: Deploy Home Network Scanner to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (for any build steps)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify website files
+        run: |
+          echo "Checking index.html exists..."
+          ls -la index.html
+          echo "Checking CSS file..."
+          ls -la css/style.css
+          echo "Checking JS file..."
+          ls -la js/script.js
+
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: .
+          keep_files: false
+          file_glob: true
+          user_name: "Kafran387-pro"
+          user_email: "kafran387@gmail.com"
