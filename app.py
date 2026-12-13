@@ -103,6 +103,7 @@ def api_devices():
             "state": status["state"],
             "subnet": status["subnet"],
             "scanned_at": status["finished_at"],
+            "ports_scanned": status["ports_scanned"],
         }
     )
 

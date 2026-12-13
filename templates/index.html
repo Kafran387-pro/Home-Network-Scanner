@@ -75,9 +75,9 @@
         <span class="stat-foot">on the last scan</span>
       </article>
       <article class="stat stat-warn">
-        <span class="stat-label">Risky devices</span>
+        <span class="stat-label">Elevated exposure</span>
         <strong id="stat-risky" class="stat-value">0</strong>
-        <span class="stat-foot">medium or high exposure</span>
+        <span class="stat-foot">devices with medium or high exposure</span>
       </article>
       <article class="stat">
         <span class="stat-label">Open ports</span>
@@ -85,7 +85,7 @@
         <span class="stat-foot">across all devices</span>
       </article>
       <article class="stat stat-danger">
-        <span class="stat-label">High-risk ports</span>
+        <span class="stat-label">High-exposure ports</span>
         <strong id="stat-high" class="stat-value">0</strong>
         <span class="stat-foot">review these first</span>
       </article>
@@ -103,11 +103,12 @@
         </div>
       </div>
 
-      <div class="legend" aria-label="Risk legend">
+      <div class="legend" aria-label="Exposure legend">
         <span class="risk risk-high">High</span>
         <span class="risk risk-medium">Medium</span>
         <span class="risk risk-low">Low</span>
-        <span class="risk risk-none">Clean</span>
+        <span class="risk risk-none">No known exposure</span>
+        <span class="legend-note">Open ports show potential exposure, not proof of compromise.</span>
       </div>
 
       <div id="table-wrap" class="table-wrap">
@@ -118,8 +119,9 @@
               <th scope="col">MAC address</th>
               <th scope="col">Vendor</th>
               <th scope="col">OS guess</th>
-              <th scope="col">Risk</th>
+              <th scope="col">Exposure</th>
               <th scope="col">Open ports</th>
+              <th scope="col">Details</th>
             </tr>
           </thead>
           <tbody id="devices-body"></tbody>
@@ -134,8 +136,55 @@
 
   <footer class="footer">
     <p>Runs locally on your machine. Scans are limited to private IPv4 ranges and a safe default port set.</p>
-    <p>For authorized network visibility only. This tool does not exploit devices.</p>
+    <p>For authorized network visibility only. Open ports show potential exposure; this tool does not exploit devices or assess compromise.</p>
   </footer>
+
+  <dialog id="device-dialog" class="device-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div>
+        <p class="dialog-kicker">Device details</p>
+        <h2 id="dialog-title">Device</h2>
+        <p id="dialog-subtitle" class="hint"></p>
+      </div>
+      <button id="dialog-close" class="btn btn-ghost" type="button">Close</button>
+    </div>
+
+    <div class="dialog-body">
+      <div class="exposure-summary">
+        <div class="exposure-heading">
+          <span id="dialog-risk" class="risk risk-none">No known exposure</span>
+          <span class="hint">Exposure level</span>
+        </div>
+        <p id="dialog-risk-reason" class="exposure-reason"></p>
+        <p id="dialog-compromise" class="notice"></p>
+      </div>
+
+      <dl id="dialog-facts" class="facts"></dl>
+
+      <section class="ports-section" aria-labelledby="dialog-ports-heading">
+        <h3 id="dialog-ports-heading">Open ports and why they are flagged</h3>
+        <p id="dialog-service-note" class="hint"></p>
+        <div id="dialog-ports-wrap" class="table-wrap detail-table-wrap">
+          <table class="detail-table">
+            <thead>
+              <tr>
+                <th scope="col">Port</th>
+                <th scope="col">Service (inferred)</th>
+                <th scope="col">Risk</th>
+                <th scope="col">Why it is flagged</th>
+                <th scope="col">Suggested action</th>
+              </tr>
+            </thead>
+            <tbody id="dialog-ports-body"></tbody>
+          </table>
+        </div>
+        <p id="dialog-no-ports" class="empty-detail" hidden>
+          No open ports were detected among the scanned set for this device. That is not a full audit:
+          services on other ports, UDP services and firewalled services are not checked.
+        </p>
+      </section>
+    </div>
+  </dialog>
 
   <script src="{{ url_for('static', filename='script.js') }}"></script>
 </body>

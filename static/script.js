@@ -14,7 +14,7 @@ const RISK_LABELS = {
   high: "High",
   medium: "Medium",
   low: "Low",
-  none: "Clean",
+  none: "No known exposure",
 };
 
 const dom = {
@@ -41,11 +41,24 @@ const dom = {
   statRisky: document.getElementById("stat-risky"),
   statPorts: document.getElementById("stat-ports"),
   statHigh: document.getElementById("stat-high"),
+  dialog: document.getElementById("device-dialog"),
+  dialogClose: document.getElementById("dialog-close"),
+  dialogTitle: document.getElementById("dialog-title"),
+  dialogSubtitle: document.getElementById("dialog-subtitle"),
+  dialogRisk: document.getElementById("dialog-risk"),
+  dialogRiskReason: document.getElementById("dialog-risk-reason"),
+  dialogCompromise: document.getElementById("dialog-compromise"),
+  dialogFacts: document.getElementById("dialog-facts"),
+  dialogServiceNote: document.getElementById("dialog-service-note"),
+  dialogPortsBody: document.getElementById("dialog-ports-body"),
+  dialogPortsWrap: document.getElementById("dialog-ports-wrap"),
+  dialogNoPorts: document.getElementById("dialog-no-ports"),
 };
 
 let pollTimer = null;
 let polling = false;
 let pollFailures = 0;
+let lastScanMeta = { subnet: "", scannedAt: "", portsScanned: 0 };
 
 /* ---------- helpers ---------- */
 
@@ -158,6 +171,36 @@ function textCell(text, className) {
   return cell;
 }
 
+function riskFor(entry) {
+  return RISK_LABELS[entry.risk] ? entry.risk : "none";
+}
+
+function riskBadge(risk) {
+  const value = RISK_LABELS[risk] ? risk : "none";
+  const badge = document.createElement("span");
+  badge.className = `risk risk-${value}`;
+  badge.textContent = RISK_LABELS[value];
+  return badge;
+}
+
+function buildPortChips(ports) {
+  const list = document.createElement("div");
+  list.className = "port-list";
+  for (const entry of ports) {
+    const entryRisk = riskFor(entry);
+    const chip = document.createElement("span");
+    chip.className = `port-chip port-${entryRisk}`;
+    chip.textContent = `${entry.port}/${entry.service || "tcp"}`;
+    const reason = entry.reason || entry.note;
+    const titleBits = [`${RISK_LABELS[entryRisk]} exposure`];
+    if (reason) titleBits.push(reason);
+    if (entry.recommendation) titleBits.push(`Suggested: ${entry.recommendation}`);
+    chip.title = titleBits.join(" — ");
+    list.appendChild(chip);
+  }
+  return list;
+}
+
 function buildRow(device, ports) {
   const row = document.createElement("tr");
   if (device.risk === "high") row.classList.add("row-high");
@@ -180,28 +223,12 @@ function buildRow(device, ports) {
   row.appendChild(textCell(device.os_guess || "\u2014", "mono"));
 
   const riskCell = document.createElement("td");
-  const badge = document.createElement("span");
-  const risk = RISK_LABELS[device.risk] ? device.risk : "none";
-  badge.className = `risk risk-${risk}`;
-  badge.textContent = RISK_LABELS[risk];
-  riskCell.appendChild(badge);
+  riskCell.appendChild(riskBadge(device.risk));
   row.appendChild(riskCell);
 
   const portCell = document.createElement("td");
   if (ports.length) {
-    const list = document.createElement("div");
-    list.className = "port-list";
-    for (const entry of ports) {
-      const chip = document.createElement("span");
-      const entryRisk = RISK_LABELS[entry.risk] ? entry.risk : "none";
-      chip.className = `port-chip port-${entryRisk}`;
-      chip.textContent = `${entry.port}/${entry.service || "tcp"}`;
-      if (entry.note) {
-        chip.title = `${entry.note} (${RISK_LABELS[entryRisk]} risk)`;
-      }
-      list.appendChild(chip);
-    }
-    portCell.appendChild(list);
+    portCell.appendChild(buildPortChips(ports));
   } else {
     const empty = document.createElement("span");
     empty.className = "muted";
@@ -210,12 +237,29 @@ function buildRow(device, ports) {
   }
   row.appendChild(portCell);
 
+  const detailCell = document.createElement("td");
+  const details = document.createElement("button");
+  details.type = "button";
+  details.className = "btn btn-detail";
+  details.textContent = "View";
+  details.setAttribute("aria-haspopup", "dialog");
+  details.setAttribute("aria-label", `View details for ${device.ip || "device"}`);
+  details.addEventListener("click", () => openDeviceDialog(device));
+  detailCell.appendChild(details);
+  row.appendChild(detailCell);
+
   return row;
 }
 
 function renderDevices(payload) {
   const devices = Array.isArray(payload && payload.devices) ? payload.devices : [];
-  const totalPorts = { count: 0, risky: 0, high: 0, riskyDevices: 0 };
+  const totalPorts = { count: 0, high: 0, riskyDevices: 0 };
+
+  lastScanMeta = {
+    subnet: (payload && payload.subnet) || "",
+    scannedAt: (payload && payload.scanned_at) || "",
+    portsScanned: (payload && payload.ports_scanned) || 0,
+  };
 
   dom.devicesBody.replaceChildren();
   for (const device of devices) {
@@ -240,8 +284,103 @@ function renderDevices(payload) {
   const bits = [];
   bits.push(payload && payload.scanned_at ? `Last scan: ${payload.scanned_at}` : "No completed scan yet");
   if (payload && payload.subnet) bits.push(payload.subnet);
+  if (payload && payload.ports_scanned) bits.push(`${payload.ports_scanned} ports scanned`);
   bits.push(`${devices.length} device${devices.length === 1 ? "" : "s"}`);
   dom.lastScan.textContent = bits.join(" · ");
+}
+
+/* ---------- device details panel ---------- */
+
+function factItem(label, value) {
+  const item = document.createElement("div");
+  const term = document.createElement("dt");
+  term.textContent = label;
+  const detail = document.createElement("dd");
+  detail.textContent = value || "\u2014";
+  item.append(term, detail);
+  return item;
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function openDeviceDialog(device) {
+  const ports = Array.isArray(device.ports) ? device.ports : [];
+  const risk = RISK_LABELS[device.risk] ? device.risk : "none";
+  const counts = device.risk_counts || {};
+
+  dom.dialogTitle.textContent = device.ip || "Device";
+  const subtitle = [];
+  if (device.hostname) subtitle.push(device.hostname);
+  subtitle.push(`${plural(ports.length, "open port")} detected`);
+  dom.dialogSubtitle.textContent = subtitle.join(" · ");
+
+  dom.dialogRisk.className = `risk risk-${risk}`;
+  dom.dialogRisk.textContent = RISK_LABELS[risk];
+  dom.dialogRiskReason.textContent =
+    device.risk_reason || "No exposure summary was recorded for this device.";
+
+  const compromise = device.compromise || {};
+  dom.dialogCompromise.textContent = [
+    compromise.label || "No compromise inferred",
+    compromise.note || "Open ports are not evidence of compromise.",
+  ].join(". ");
+
+  dom.dialogFacts.replaceChildren(
+    factItem("IP address", device.ip),
+    factItem("Hostname", device.hostname),
+    factItem("MAC address", device.mac),
+    factItem("Vendor", device.vendor),
+    factItem("OS guess", device.os_guess),
+    factItem("Open ports", String(ports.length)),
+    factItem(
+      "High / medium",
+      `${counts.high || 0} / ${counts.medium || 0}`
+    ),
+    factItem(
+      "Low / none",
+      `${counts.low || 0} / ${counts.none || 0}`
+    ),
+    factItem("Subnet", lastScanMeta.subnet),
+    factItem("Ports scanned", lastScanMeta.portsScanned ? String(lastScanMeta.portsScanned) : ""),
+    factItem("Last scan", lastScanMeta.scannedAt)
+  );
+
+  dom.dialogServiceNote.textContent =
+    device.service_note ||
+    "Service names are inferred from default TCP port assignments and may be inaccurate.";
+
+  dom.dialogPortsBody.replaceChildren();
+  for (const entry of ports) {
+    const row = document.createElement("tr");
+    const entryRisk = riskFor(entry);
+    row.classList.add(`detail-row-${entryRisk}`);
+
+    row.appendChild(textCell(String(entry.port), "mono"));
+    row.appendChild(textCell(entry.service || "tcp", "mono"));
+
+    const riskCell = document.createElement("td");
+    riskCell.appendChild(riskBadge(entryRisk));
+    row.appendChild(riskCell);
+
+    row.appendChild(textCell(entry.reason || entry.note || "No reason recorded.", "reason-cell"));
+    row.appendChild(
+      textCell(entry.recommendation || "Keep the service updated and restricted.", "reason-cell")
+    );
+    dom.dialogPortsBody.appendChild(row);
+  }
+
+  const hasPorts = ports.length > 0;
+  dom.dialogPortsWrap.hidden = !hasPorts;
+  dom.dialogNoPorts.hidden = hasPorts;
+
+  if (typeof dom.dialog.showModal === "function") {
+    dom.dialog.showModal();
+  } else {
+    dom.dialog.setAttribute("open", "");
+  }
+  dom.dialogClose.focus();
 }
 
 async function loadDevices() {
@@ -352,6 +491,26 @@ dom.stopBtn.addEventListener("click", async () => {
 });
 
 dom.refreshBtn.addEventListener("click", refreshView);
+
+function closeDialog() {
+  if (typeof dom.dialog.close === "function" && dom.dialog.open) {
+    dom.dialog.close();
+  } else {
+    dom.dialog.removeAttribute("open");
+  }
+}
+
+dom.dialogClose.addEventListener("click", closeDialog);
+dom.dialog.addEventListener("click", (event) => {
+  if (event.target !== dom.dialog) return;
+  const rect = dom.dialog.getBoundingClientRect();
+  const inside =
+    event.clientX >= rect.left &&
+    event.clientX <= rect.right &&
+    event.clientY >= rect.top &&
+    event.clientY <= rect.bottom;
+  if (!inside) closeDialog();
+});
 
 dom.download.addEventListener("click", (event) => {
   if (dom.download.getAttribute("aria-disabled") === "true") {

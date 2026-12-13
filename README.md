@@ -9,10 +9,13 @@ A Python-based cybersecurity tool to scan and monitor the devices connected to y
 - **Fast discovery** with an ARP sweep (scapy) and an ICMP ping fallback that needs no extra packages.
 - **Device identification**: MAC address, vendor (offline OUI table), hostname via NetBIOS and reverse DNS.
 - **Port scan** of common home-network services (SSH, HTTP, SMB, RDP, printers, Apple/Android services, ...).
+- **Detailed port profiles**: every open port gets a service name, risk level, a plain-language reason for that rating and a suggested action.
+- **Device details panel**: click **View** on any device to see all facts, the overall exposure summary and a per-port explanation table.
 - **Fingerprinting hints** from TTL, vendor and open ports (Windows, Linux, Apple, printer, IoT).
-- **Risk highlighting**: open ports such as Telnet, SMB, RDP, VNC, Redis and MongoDB are flagged as high risk, with a short explanation for each.
-- **Dark dashboard** with scan progress, error banners, per-device risk badges and port chips.
-- **Downloadable CSV reports** with device details, risk levels and risky ports.
+- **Exposure, not compromise**: open ports flag potential exposure, and the tool never labels a device as compromised from open ports alone.
+- **Risk highlighting**: open ports such as Telnet, SMB, RDP, VNC, Redis and MongoDB are flagged as high exposure, with an explanation for each.
+- **Dark dashboard** with scan progress, error banners, per-device exposure badges and port chips.
+- **Downloadable CSV reports** with device details, risk levels, per-port reasons and the compromise assessment.
 - **Inventory in SQLite** with first/last seen timestamps and online status.
 - **Change detection**: new devices, devices that went offline, IP changes and opened/closed ports.
 - **Monitoring mode** that rescans on an interval and prints alerts.
@@ -58,9 +61,10 @@ Then open <http://127.0.0.1:5000>.
 | Target subnet | Blank means auto-detect (`/24` from the primary interface). Only private, link-local and loopback ranges are accepted. |
 | Ports | Blank means the safe default set. Supports `22,80,8000-8010`; maximum 256 ports per scan. |
 | Start / Stop | Runs the scan in a background thread and streams progress. Stop cancels the running scan. |
-| Stat cards | Device count, risky devices, total open ports and high-risk ports. |
-| Device table | IP, hostname, MAC, vendor, OS guess, overall risk and open ports with per-port risk. |
-| Download CSV | Exports the current results as an Excel-friendly CSV. |
+| Stat cards | Device count, elevated exposure, total open ports and high-exposure ports. |
+| Device table | IP, hostname, MAC, vendor, OS guess, overall exposure and open ports with per-port risk. |
+| Details | Opens a panel with every device fact, the exposure summary, and each open port's service, risk, reason and suggested action. |
+| Download CSV | Exports the current results as an Excel-friendly CSV, including per-port reasons and the compromise assessment. |
 
 Server options:
 
@@ -72,13 +76,22 @@ py app.py --host 0.0.0.0       # expose on the LAN (prints a warning)
 
 The dashboard binds to `127.0.0.1` by default and sets no-store caching, a strict Content-Security-Policy and other security headers. Binding it to `0.0.0.0` lets anyone who can reach the port start scans, so only do that on a network you control.
 
+### How to read the results
+
+- **High / Medium / Low / No known exposure** describes potential exposure from open TCP ports. It is not a malware, patch or vulnerability verdict.
+- Each port row explains *why* it received its rating, for example SMB on 445 is flagged because it is a ransomware and lateral-movement target.
+- Service names are inferred from the standard port assignment. If a service runs on a non-standard port, the name can be wrong.
+- A high rating can be normal: SMB (445) and RDP (3389) on a trusted Windows LAN are common. Use the reason and suggested action to decide whether the exposure is expected.
+- The scanner **never labels a device as compromised**. It does not check for malware, missing patches, weak passwords or breached accounts.
+- "No known exposure" only means no scanned port matched a bundled risk profile. It does not mean the device is secure.
+
 ### Safe defaults
 
 - Private IPv4 ranges only (RFC 1918, link-local, loopback); public addresses are rejected with an error.
 - Maximum 1024 hosts and 256 ports per scan.
 - Ping timeout limited to 0.1–5 seconds.
 - TCP connect scanning only: no exploitation, no payloads, no authentication attempts.
-- Per-port risk notes are informational, not a vulnerability verdict.
+- Per-port risk notes are informational, not a vulnerability verdict, and never imply that a device is compromised.
 
 ## CLI usage
 
@@ -175,7 +188,7 @@ Only scan networks you own or have explicit permission to test. Unauthorized sca
 
 ```text
 app.py            Flask application and dashboard server
-scanner.py        scanning service: progress, risk scoring, CSV reports
+scanner.py        scanning service, port exposure profiles, CSV reports
 hns/
   cli.py          command line interface
   netinfo.py      ping, ARP tables, NetBIOS, subnet detection
@@ -206,4 +219,4 @@ The CLI engine is packaged as `hns` so that the top-level `scanner.py` module na
 py -m unittest discover -s tests -v
 ```
 
-The suite covers MAC normalization, ARP output parsing, storage migration and change detection, CLI parsing, web API validation, CSV escaping and the Flask routes.
+The suite covers MAC normalization, ARP output parsing, storage migration and change detection, CLI parsing, web API validation, port profiles and risk explanations, CSV escaping and the Flask routes.

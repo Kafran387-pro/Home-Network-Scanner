@@ -2,9 +2,12 @@ import unittest
 
 from app import app
 from scanner import (
+    DEFAULT_PORTS,
     MAX_PORTS,
+    PORT_PROFILES,
     ScanError,
     build_device,
+    describe_port,
     devices_to_csv,
     parse_ports,
     validate_network,
@@ -52,6 +55,84 @@ class PortParsingTests(unittest.TestCase):
             parse_ports(f"1-{MAX_PORTS + 1}")
 
 
+class PortProfileTests(unittest.TestCase):
+    def test_every_default_port_has_service_and_reason(self):
+        for port in DEFAULT_PORTS:
+            entry = describe_port(port)
+            self.assertTrue(entry["service"], port)
+            self.assertTrue(entry["reason"], port)
+            self.assertTrue(entry["recommendation"], port)
+            self.assertIn(entry["risk"], {"high", "medium", "low", "none"})
+            self.assertEqual(entry["note"], entry["reason"])
+
+    def test_known_risky_port_explains_exposure(self):
+        entry = describe_port(445)
+        self.assertEqual(entry["service"], "smb")
+        self.assertEqual(entry["risk"], "high")
+        self.assertIn("ransomware", entry["reason"])
+        self.assertTrue(entry["recommendation"])
+
+    def test_unknown_port_is_not_flagged(self):
+        entry = describe_port(54321)
+        self.assertEqual(entry["risk"], "none")
+        self.assertIn("No bundled exposure profile", entry["reason"])
+        self.assertTrue(entry["recommendation"])
+
+    def test_extra_profiles_have_service_names(self):
+        self.assertEqual(describe_port(6379)["service"], "redis")
+        self.assertEqual(describe_port(9200)["service"], "elasticsearch")
+        self.assertEqual(describe_port(27017)["service"], "mongodb")
+
+    def test_every_profiled_port_has_a_service_name(self):
+        for port in PORT_PROFILES:
+            entry = describe_port(port)
+            self.assertNotEqual(entry["service"], "tcp", port)
+            self.assertTrue(entry["reason"], port)
+            self.assertTrue(entry["recommendation"], port)
+
+
+class DeviceExplanationTests(unittest.TestCase):
+    def make_device(self, ports):
+        return build_device(
+            ip="192.168.1.20",
+            mac="00:11:22:33:44:55",
+            hostname="desktop",
+            vendor="Acme",
+            os_guess="Windows",
+            ports=ports,
+        )
+
+    def test_device_risk_is_explained_without_compromise_claim(self):
+        device = self.make_device([445, 22])
+        self.assertEqual(device["risk"], "high")
+        self.assertIn("445/smb", device["risk_reason"])
+        self.assertIn("not proof of compromise", device["risk_reason"])
+        self.assertFalse(device["compromise"]["assessed"])
+        self.assertIn("No compromise", device["compromise"]["label"])
+        self.assertIn("does not check for malware", device["compromise"]["note"])
+        self.assertEqual(device["risk_counts"]["high"], 1)
+        self.assertEqual(device["risk_counts"]["low"], 1)
+        self.assertEqual(device["risk_counts"]["none"], 0)
+
+    def test_device_without_open_ports_avoids_alarm(self):
+        device = self.make_device([])
+        self.assertEqual(device["risk"], "none")
+        self.assertIn("No open TCP ports", device["risk_reason"])
+        self.assertIn("not a full security audit", device["risk_reason"])
+        self.assertEqual(device["port_count"], 0)
+
+    def test_custom_ports_are_not_flagged(self):
+        device = self.make_device([54321, 54322])
+        self.assertEqual(device["risk"], "none")
+        self.assertIn("No known exposure profile", device["risk_reason"])
+        self.assertTrue(all(entry["risk"] == "none" for entry in device["ports"]))
+
+    def test_low_only_device_explained(self):
+        device = self.make_device([22, 80])
+        self.assertEqual(device["risk"], "low")
+        self.assertIn("Only low-exposure services", device["risk_reason"])
+
+
 class CsvTests(unittest.TestCase):
     def test_csv_contains_device_rows(self):
         device = build_device(
@@ -67,6 +148,11 @@ class CsvTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertIn("192.168.1.10", lines[1])
         self.assertIn("445/smb (high)", lines[1])
+        self.assertIn("Port Details", lines[0])
+        self.assertIn("Risk Reasons", lines[0])
+        self.assertIn("Compromise Assessment", lines[0])
+        self.assertIn("No compromise inferred", lines[1])
+        self.assertIn("ransomware", lines[1])
 
     def test_csv_escapes_formula_injection(self):
         device = build_device(

@@ -49,33 +49,268 @@ RISK_LOW = "low"
 RISK_NONE = "none"
 _RISK_RANK = {RISK_NONE: 0, RISK_LOW: 1, RISK_MEDIUM: 2, RISK_HIGH: 3}
 
-# port -> (severity, explanation).  Only well-known exposures are flagged.
+SERVICE_NOTE = (
+    "Service names are inferred from the default TCP assignment for each port. "
+    "A different service can run on the same port, so treat the name as a hint."
+)
+EXPOSURE_NOTE = (
+    "Exposure is based only on which TCP ports answered. Open ports do not prove "
+    "that a device is compromised, infected or under attack."
+)
+COMPROMISE_LABEL = "No compromise inferred"
+COMPROMISE_NOTE = (
+    "This scanner does not check for malware, breaches or vulnerabilities. "
+    "It only lists services that accepted a TCP connection, so it never labels "
+    "a device as compromised from open ports alone."
+)
+
+# port -> profile.  Severity is about potential exposure, never about compromise.
+# Every default port gets a reason, so the dashboard can explain each finding.
+PORT_PROFILES: dict[int, dict[str, str]] = {
+    21: {
+        "risk": RISK_HIGH,
+        "reason": (
+            "FTP sends usernames, passwords and files without encryption, so other "
+            "devices on the network can read them."
+        ),
+        "recommendation": "Disable FTP or replace it with SFTP/FTPS; restrict it to trusted hosts.",
+    },
+    22: {
+        "risk": RISK_LOW,
+        "reason": (
+            "SSH is an encrypted remote shell. It is usually acceptable, but weak "
+            "passwords or reused keys turn it into an entry point."
+        ),
+        "recommendation": "Use key authentication, disable password logins and stay updated.",
+    },
+    23: {
+        "risk": RISK_HIGH,
+        "reason": (
+            "Telnet sends keystrokes, usernames and passwords in clear text, so anyone "
+            "who can observe traffic can capture them."
+        ),
+        "recommendation": "Disable Telnet and use SSH instead.",
+    },
+    53: {
+        "risk": RISK_LOW,
+        "reason": (
+            "DNS is expected on routers and DNS servers. An open resolver that is "
+            "reachable from untrusted networks can be abused for traffic amplification."
+        ),
+        "recommendation": "Keep the resolver limited to your LAN and disable open recursion.",
+    },
+    80: {
+        "risk": RISK_LOW,
+        "reason": (
+            "Plain HTTP is unencrypted; admin pages and credentials can be read by "
+            "other devices on the local network."
+        ),
+        "recommendation": "Prefer HTTPS and protect the admin page with a strong password.",
+    },
+    110: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "POP3 without TLS sends mail credentials and message contents in clear text."
+        ),
+        "recommendation": "Use POP3S (port 995) or require TLS on the mail server.",
+    },
+    135: {
+        "risk": RISK_MEDIUM,
+        "service": "msrpc",
+        "reason": (
+            "The Windows RPC endpoint mapper answers remote procedure calls. It is "
+            "normal for Windows file/printer sharing on a trusted LAN but is a common "
+            "target if it is reachable from untrusted networks."
+        ),
+        "recommendation": "Block RPC at the router/firewall and keep Windows patched.",
+    },
+    139: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "The NetBIOS session service exposes legacy Windows file sharing and "
+            "name-service details to the local network."
+        ),
+        "recommendation": "Disable NetBIOS if it is not needed and keep SMB patched.",
+    },
+    143: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "IMAP without TLS exposes mail credentials and message contents to anyone "
+            "who can observe the connection."
+        ),
+        "recommendation": "Use IMAPS (port 993) or require TLS on the mail server.",
+    },
+    443: {
+        "risk": RISK_LOW,
+        "reason": (
+            "HTTPS is encrypted and usually expected on routers, NAS boxes and "
+            "cameras. The admin page is still only as safe as its password and firmware."
+        ),
+        "recommendation": "Keep firmware updated and use a unique admin password.",
+    },
+    445: {
+        "risk": RISK_HIGH,
+        "reason": (
+            "SMB file sharing is a frequent ransomware and lateral-movement target "
+            "when it is reachable from other devices. This can be completely normal "
+            "for a Windows host on a trusted home LAN."
+        ),
+        "recommendation": (
+            "Keep SMB inside the trusted LAN, disable SMBv1 and require strong accounts."
+        ),
+    },
+    515: {
+        "risk": RISK_LOW,
+        "reason": (
+            "The LPD print service is normally expected on network printers, though "
+            "it has had command-injection issues in the past."
+        ),
+        "recommendation": "Keep printer firmware updated or disable LPD if IPP works.",
+    },
+    548: {
+        "risk": RISK_LOW,
+        "reason": (
+            "Apple Filing Protocol is a legacy file service. Exposure is usually "
+            "limited to the LAN, but the protocol is deprecated."
+        ),
+        "recommendation": "Prefer SMB file sharing and disable AFP if it is unused.",
+    },
+    631: {
+        "risk": RISK_LOW,
+        "reason": (
+            "The IPP printer service is expected on network printers and usually "
+            "offers a web admin page."
+        ),
+        "recommendation": "Set an admin password and keep printer firmware updated.",
+    },
+    1883: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "MQTT without TLS can expose smart-home commands and telemetry, and many "
+            "brokers allow anonymous connections by default."
+        ),
+        "recommendation": "Enable authentication and TLS, and keep the broker on the LAN.",
+    },
+    3389: {
+        "risk": RISK_HIGH,
+        "reason": (
+            "Remote Desktop grants interactive logon to the device. Exposed RDP is a "
+            "common ransomware entry point and brute-force target."
+        ),
+        "recommendation": "Reach RDP through a VPN only, use strong accounts and enable NLA.",
+    },
+    5000: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "Port 5000 is used by UPnP and by development web servers, so a debug or "
+            "admin interface may be reachable without authentication."
+        ),
+        "recommendation": "Identify the service and restrict it to the hosts that need it.",
+    },
+    5060: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "SIP is used by VoIP phones and PBXs. Exposed SIP endpoints can be probed "
+            "for weak extensions or credentials."
+        ),
+        "recommendation": "Restrict SIP to your phone system and use strong secrets.",
+    },
+    5555: {
+        "risk": RISK_HIGH,
+        "reason": (
+            "Android Debug Bridge over Wi-Fi allows shell-level access to a device when "
+            "wireless debugging is enabled."
+        ),
+        "recommendation": "Turn off wireless debugging when it is not actively in use.",
+    },
+    5900: {
+        "risk": RISK_HIGH,
+        "reason": (
+            "VNC remote desktop often uses a short password and does not encrypt the "
+            "session, so exposed desktops can be controlled or observed."
+        ),
+        "recommendation": "Tunnel VNC through SSH/VPN and use a strong password.",
+    },
+    6379: {
+        "risk": RISK_HIGH,
+        "service": "redis",
+        "reason": (
+            "Redis commonly runs without authentication and allows data to be read or "
+            "overwritten by anyone who can reach it."
+        ),
+        "recommendation": "Bind Redis to localhost, enable ACLs and never expose it.",
+    },
+    7000: {
+        "risk": RISK_LOW,
+        "reason": (
+            "AirPlay is expected on Apple TVs and speakers and is normally limited to "
+            "the local network."
+        ),
+        "recommendation": "Keep the device updated and on a trusted network.",
+    },
+    8008: {
+        "risk": RISK_LOW,
+        "reason": (
+            "This alternate HTTP port is commonly used by Chromecast and development "
+            "servers; the page may or may not require authentication."
+        ),
+        "recommendation": "Check whether the page is authenticated and stop unused servers.",
+    },
+    8080: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "Alternate HTTP admin interfaces often ship with default credentials and "
+            "are frequently exposed by mistake."
+        ),
+        "recommendation": "Change default credentials, prefer HTTPS and restrict access.",
+    },
+    8443: {
+        "risk": RISK_LOW,
+        "reason": (
+            "This alternate HTTPS port is encrypted, but it commonly serves an admin "
+            "interface that depends on a strong password."
+        ),
+        "recommendation": "Use a unique admin password and keep the service patched.",
+    },
+    9100: {
+        "risk": RISK_MEDIUM,
+        "reason": (
+            "Raw JetDirect printing usually accepts jobs without authentication and can "
+            "be abused to print unwanted pages or read printer status."
+        ),
+        "recommendation": "Disable raw printing if it is unused and restrict printer access.",
+    },
+    9200: {
+        "risk": RISK_HIGH,
+        "service": "elasticsearch",
+        "reason": (
+            "Elasticsearch is unauthenticated in many default installations and can "
+            "expose indexed data to anyone who can reach it."
+        ),
+        "recommendation": "Enable authentication and TLS, and never expose it to the LAN.",
+    },
+    27017: {
+        "risk": RISK_HIGH,
+        "service": "mongodb",
+        "reason": (
+            "MongoDB has historically allowed unauthenticated access, so exposed "
+            "instances can be read or overwritten."
+        ),
+        "recommendation": "Enable authentication, bind to localhost and restrict access.",
+    },
+    62078: {
+        "risk": RISK_LOW,
+        "reason": (
+            "The Apple lockdown service is used by iTunes/Finder for iOS syncing. It is "
+            "expected on macOS and iOS devices but exposes pairing services to the LAN."
+        ),
+        "recommendation": "Keep Apple devices updated and pair only with trusted computers.",
+    },
+}
+
+# Backwards-compatible view: port -> (severity, reason).
 PORT_RISKS: dict[int, tuple[str, str]] = {
-    21: (RISK_HIGH, "FTP sends credentials and data in clear text."),
-    22: (RISK_LOW, "SSH is reachable; make sure it uses strong keys."),
-    23: (RISK_HIGH, "Telnet is an unencrypted remote shell."),
-    80: (RISK_LOW, "Unencrypted HTTP service."),
-    110: (RISK_MEDIUM, "POP3 mail access without TLS."),
-    135: (RISK_MEDIUM, "Windows RPC endpoint is exposed."),
-    139: (RISK_MEDIUM, "NetBIOS session service is exposed."),
-    143: (RISK_MEDIUM, "IMAP mail access without TLS."),
-    445: (RISK_HIGH, "SMB file sharing is exposed; a common ransomware target."),
-    515: (RISK_LOW, "LPD print service is reachable."),
-    548: (RISK_LOW, "Apple file sharing is reachable."),
-    631: (RISK_LOW, "Printer administration page is reachable."),
-    1883: (RISK_MEDIUM, "MQTT broker without TLS."),
-    3389: (RISK_HIGH, "Remote Desktop is exposed to the network."),
-    5000: (RISK_MEDIUM, "UPnP or alternate HTTP admin service is exposed."),
-    5060: (RISK_MEDIUM, "SIP service is exposed."),
-    5555: (RISK_HIGH, "Android ADB over network is exposed."),
-    5900: (RISK_HIGH, "VNC remote desktop is exposed."),
-    6379: (RISK_HIGH, "Redis often runs without authentication."),
-    7000: (RISK_LOW, "AirPlay service is reachable."),
-    8008: (RISK_LOW, "Alternate HTTP service is exposed."),
-    8080: (RISK_MEDIUM, "Alternate HTTP admin interface is exposed."),
-    9100: (RISK_MEDIUM, "Raw printer port is exposed."),
-    9200: (RISK_HIGH, "Elasticsearch often runs without authentication."),
-    27017: (RISK_HIGH, "MongoDB often runs without authentication."),
+    port: (profile["risk"], profile["reason"]) for port, profile in PORT_PROFILES.items()
 }
 
 
@@ -173,14 +408,67 @@ def parse_ports(value: str | Iterable[Any] | None) -> list[int]:
     return sorted(ports)
 
 
-def _port_entry(port: int) -> dict[str, Any]:
-    severity, note = PORT_RISKS.get(port, (RISK_NONE, ""))
+def describe_port(port: int) -> dict[str, Any]:
+    """Return the service guess, risk level and rationale for one TCP port."""
+    profile = PORT_PROFILES.get(port)
+    if profile:
+        severity = profile["risk"]
+        reason = profile["reason"]
+        recommendation = profile["recommendation"]
+    else:
+        severity = RISK_NONE
+        reason = (
+            "No bundled exposure profile matches this port. It may be a custom "
+            "application, so verify what is listening before drawing conclusions."
+        )
+        recommendation = "Confirm the service is intentional and keep it updated."
+    service = COMMON_PORTS.get(port) or (profile or {}).get("service") or "tcp"
     return {
         "port": port,
-        "service": COMMON_PORTS.get(port, "tcp"),
+        "service": service,
         "risk": severity,
-        "note": note,
+        "reason": reason,
+        "note": reason,
+        "recommendation": recommendation,
     }
+
+
+def _risk_summary(entries: list[dict[str, Any]]) -> str:
+    """Explain the device exposure using only the open ports."""
+    if not entries:
+        return (
+            "No open TCP ports were detected among the scanned ports, so no exposure "
+            "was inferred. This is not a full security audit."
+        )
+
+    elevated = [entry for entry in entries if entry["risk"] in (RISK_HIGH, RISK_MEDIUM)]
+    if elevated:
+        elevated.sort(key=lambda entry: (-_RISK_RANK[entry["risk"]], entry["port"]))
+        listed = ", ".join(
+            f"{entry['port']}/{entry['service']} ({entry['risk']})"
+            for entry in elevated[:4]
+        )
+        extra = len(elevated) - 4
+        suffix = f" and {extra} more" if extra > 0 else ""
+        return (
+            f"{len(elevated)} service(s) with elevated exposure: {listed}{suffix}. "
+            "Exposure is potential, not proof of compromise."
+        )
+
+    low = [entry for entry in entries if entry["risk"] == RISK_LOW]
+    if low:
+        listed = ", ".join(
+            f"{entry['port']}/{entry['service']}" for entry in low[:4]
+        )
+        return (
+            f"Only low-exposure services answered: {listed}. "
+            "Confirm each one is expected; low risk does not mean unused."
+        )
+
+    return (
+        "No known exposure profile matched the open ports. They may be custom "
+        "applications rather than the usual home-network services."
+    )
 
 
 def build_device(
@@ -193,7 +481,7 @@ def build_device(
     ports: Iterable[int],
 ) -> dict[str, Any]:
     """Build the JSON friendly device record used by the dashboard."""
-    entries = [_port_entry(port) for port in sorted(set(ports))]
+    entries = [describe_port(port) for port in sorted(set(ports))]
     risk = RISK_NONE
     for entry in entries:
         if _RISK_RANK[entry["risk"]] > _RISK_RANK[risk]:
@@ -205,9 +493,21 @@ def build_device(
         "vendor": vendor or None,
         "os_guess": os_guess or None,
         "risk": risk,
+        "risk_reason": _risk_summary(entries),
+        "risk_counts": {
+            level: sum(1 for entry in entries if entry["risk"] == level)
+            for level in (RISK_HIGH, RISK_MEDIUM, RISK_LOW, RISK_NONE)
+        },
         "ports": entries,
         "port_count": len(entries),
         "high_risk_ports": sum(1 for entry in entries if entry["risk"] == RISK_HIGH),
+        "compromise": {
+            "assessed": False,
+            "label": COMPROMISE_LABEL,
+            "note": COMPROMISE_NOTE,
+        },
+        "exposure_note": EXPOSURE_NOTE,
+        "service_note": SERVICE_NOTE,
     }
 
 
@@ -245,6 +545,9 @@ def devices_to_csv(devices: list[dict[str, Any]], subnet: str = "", scanned_at: 
             "Risk",
             "Open Ports",
             "Risky Ports",
+            "Port Details",
+            "Risk Reasons",
+            "Compromise Assessment",
             "Subnet",
             "Scan Time",
         ]
@@ -257,6 +560,11 @@ def devices_to_csv(devices: list[dict[str, Any]], subnet: str = "", scanned_at: 
             for entry in ports
             if entry["risk"] != RISK_NONE
         )
+        details = " | ".join(
+            f"{entry['port']}/{entry['service']} [{entry['risk']}]: {entry['reason']}"
+            for entry in ports
+        )
+        compromise = (device.get("compromise") or {}).get("label") or COMPROMISE_LABEL
         writer.writerow(
             [
                 _csv_safe(device.get("ip")),
@@ -267,6 +575,9 @@ def devices_to_csv(devices: list[dict[str, Any]], subnet: str = "", scanned_at: 
                 _csv_safe(device.get("risk")),
                 _csv_safe(open_ports),
                 _csv_safe(risky),
+                _csv_safe(details),
+                _csv_safe(device.get("risk_reason")),
+                _csv_safe(compromise),
                 _csv_safe(subnet),
                 _csv_safe(scanned_at),
             ]
