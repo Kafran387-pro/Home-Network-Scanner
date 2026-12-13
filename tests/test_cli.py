@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scanner.cli import build_parser, main
+from hns.cli import build_parser, main
 
 
 class CliTests(unittest.TestCase):

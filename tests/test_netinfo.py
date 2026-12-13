@@ -1,7 +1,7 @@
 import ipaddress
 import unittest
 
-from scanner.netinfo import (
+from hns.netinfo import (
     detect_subnet,
     expand_hosts,
     is_locally_administered,

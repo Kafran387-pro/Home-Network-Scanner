@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scanner.config import DEFAULTS, load_config, save_config, set_value
+from hns.config import DEFAULTS, load_config, save_config, set_value
 
 
 class ConfigTests(unittest.TestCase):

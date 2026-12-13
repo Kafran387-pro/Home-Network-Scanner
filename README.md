@@ -1,6 +1,8 @@
 # Home Network Scanner
 
-A Python-based cybersecurity tool to scan and monitor devices connected to your home network: which hosts are online, who they are, what they expose, and what changed since the last scan.
+A Python-based cybersecurity tool to scan and monitor the devices connected to your home network: which hosts are online, who they are, what they expose, and what changed since the last scan. It ships with a dark web dashboard and a command-line interface.
+
+> Only scan networks you own or have explicit permission to test.
 
 ## Features
 
@@ -8,37 +10,77 @@ A Python-based cybersecurity tool to scan and monitor devices connected to your 
 - **Device identification**: MAC address, vendor (offline OUI table), hostname via NetBIOS and reverse DNS.
 - **Port scan** of common home-network services (SSH, HTTP, SMB, RDP, printers, Apple/Android services, ...).
 - **Fingerprinting hints** from TTL, vendor and open ports (Windows, Linux, Apple, printer, IoT).
+- **Risk highlighting**: open ports such as Telnet, SMB, RDP, VNC, Redis and MongoDB are flagged as high risk, with a short explanation for each.
+- **Dark dashboard** with scan progress, error banners, per-device risk badges and port chips.
+- **Downloadable CSV reports** with device details, risk levels and risky ports.
 - **Inventory in SQLite** with first/last seen timestamps and online status.
 - **Change detection**: new devices, devices that went offline, IP changes and opened/closed ports.
 - **Monitoring mode** that rescans on an interval and prints alerts.
 - **CSV/JSON export** and persistent settings.
-- **Windows, macOS and Linux**, Python 3.9+, no mandatory third-party dependencies.
+- **Windows, macOS and Linux**, Python 3.9+, standard library plus Flask.
 
 ## Requirements
 
 - Python 3.9 or newer.
+- Flask 3.x (`pip install -r requirements.txt`).
 - Optional: [`scapy`](https://scapy.net/) for the ARP sweep. It makes discovery much faster and finds hosts that block ICMP. On Windows scapy needs [Npcap](https://npcap.com/).
 
 Without scapy the tool pings every host and reads the operating system ARP table, which still works on a typical home LAN but is slower and can miss hosts that ignore ping.
 
 ARP scanning needs raw sockets: run as Administrator on Windows, or with `sudo` / `CAP_NET_RAW` on Linux and macOS. Without elevated rights the ARP sweep fails gracefully and discovery falls back to ping.
 
-## Install
+## Install (Windows)
 
 ```powershell
 git clone https://github.com/Kafran387-pro/Home-Network-Scanner.git
 cd Home-Network-Scanner
-py -m pip install -e .
-py -m pip install scapy   # optional, recommended
+py -m pip install -r requirements.txt
 ```
 
-You can also run it without installing:
+`py` is the Windows Python launcher. If you only have `python` on `PATH`, use that instead. To get the `hns` command on your `PATH`, install the package itself:
 
 ```powershell
-py -m scanner scan
+py -m pip install -e .
 ```
 
-## Usage
+The dashboard and the CLI work without installing the package, using `py app.py` and `py -m hns ...`.
+
+## Web dashboard
+
+```powershell
+py app.py
+```
+
+Then open <http://127.0.0.1:5000>.
+
+| Element | What it does |
+| --- | --- |
+| Target subnet | Blank means auto-detect (`/24` from the primary interface). Only private, link-local and loopback ranges are accepted. |
+| Ports | Blank means the safe default set. Supports `22,80,8000-8010`; maximum 256 ports per scan. |
+| Start / Stop | Runs the scan in a background thread and streams progress. Stop cancels the running scan. |
+| Stat cards | Device count, risky devices, total open ports and high-risk ports. |
+| Device table | IP, hostname, MAC, vendor, OS guess, overall risk and open ports with per-port risk. |
+| Download CSV | Exports the current results as an Excel-friendly CSV. |
+
+Server options:
+
+```powershell
+py app.py --port 8080          # different port
+py app.py --debug              # Flask debug mode
+py app.py --host 0.0.0.0       # expose on the LAN (prints a warning)
+```
+
+The dashboard binds to `127.0.0.1` by default and sets no-store caching, a strict Content-Security-Policy and other security headers. Binding it to `0.0.0.0` lets anyone who can reach the port start scans, so only do that on a network you control.
+
+### Safe defaults
+
+- Private IPv4 ranges only (RFC 1918, link-local, loopback); public addresses are rejected with an error.
+- Maximum 1024 hosts and 256 ports per scan.
+- Ping timeout limited to 0.1–5 seconds.
+- TCP connect scanning only: no exploitation, no payloads, no authentication attempts.
+- Per-port risk notes are informational, not a vulnerability verdict.
+
+## CLI usage
 
 ```text
 hns scan                              scan the auto-detected subnet once
@@ -55,7 +97,7 @@ hns oui --update                      download the full IEEE vendor registry
 hns config --set interval=300         change a persistent default
 ```
 
-Global options go before the command: `hns --db .\lab.db devices`, `hns -v scan`.
+Global options go before the command: `hns --db .\lab.db devices`, `hns -v scan`. Without installing the package, use `py -m hns` in place of `hns`.
 
 ### Example
 
@@ -114,22 +156,27 @@ Settings (`hns config`):
 | `iface`         | `null`         | Interface name for the ARP sweep           |
 | `ports`         | common ports   | Ports scanned by default                   |
 
+The web dashboard keeps its results in memory; use the CLI or the CSV download for durable history.
+
 ## Limitations
 
 - The default target is a `/24` guessed from the primary interface. Use `--subnet` for anything else; networks larger than 4096 hosts are rejected on purpose.
 - Hosts that block ICMP and do not answer ARP (for example across routed VLANs) can be missed.
 - The port scan is a plain TCP connect scan; host firewalls may hide services.
-- Each scan is treated as a complete snapshot of the target subnet, so scanning a different subnet than last time will mark the old devices offline.
+- Each CLI scan is treated as a complete snapshot of the target subnet, so scanning a different subnet than last time will mark the old devices offline.
 - Vendor names from the bundled table are a convenience, not authoritative. Run `hns oui --update` for the official IEEE list.
+- The risk list is a teaching aid based on common exposure, not a substitute for a real vulnerability assessment.
 
 ## Legal
 
-Only scan networks you own or have explicit permission to test. Unauthorized scanning may violate laws and network policies.
+Only scan networks you own or have explicit permission to test. Unauthorized scanning may violate laws and network policies. This tool does not exploit devices or attempt to log in to them.
 
 ## Project layout
 
 ```text
-scanner/
+app.py            Flask application and dashboard server
+scanner.py        scanning service: progress, risk scoring, CSV reports
+hns/
   cli.py          command line interface
   netinfo.py      ping, ARP tables, NetBIOS, subnet detection
   discovery.py    discovery pipeline
@@ -140,11 +187,23 @@ scanner/
   monitor.py      periodic scanning
   render.py       console tables and diffs
   config.py       settings file
+templates/
+  index.html      dashboard markup
+static/
+  style.css       dark cybersecurity theme
+  script.js       dashboard logic (polling, rendering, CSV download)
+  favicon.svg     shield icon
 tests/            unittest suite (no extra dependencies)
+requirements.txt  Flask + optional scapy
+pyproject.toml    packaging, `hns` console script
 ```
+
+The CLI engine is packaged as `hns` so that the top-level `scanner.py` module name stays available for the dashboard service.
 
 ## Tests
 
 ```powershell
 py -m unittest discover -s tests -v
 ```
+
+The suite covers MAC normalization, ARP output parsing, storage migration and change detection, CLI parsing, web API validation, CSV escaping and the Flask routes.

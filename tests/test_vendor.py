@@ -1,6 +1,6 @@
 import unittest
 
-from scanner.vendor import BUILTIN_OUI, lookup_vendor
+from hns.vendor import BUILTIN_OUI, lookup_vendor
 
 
 class VendorTests(unittest.TestCase):

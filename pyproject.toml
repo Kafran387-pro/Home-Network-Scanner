@@ -8,20 +8,20 @@ version = "0.1.0"
 description = "Discover and monitor the devices on your home network"
 readme = "README.md"
 requires-python = ">=3.9"
-keywords = ["network", "scanner", "security", "arp", "monitoring"]
+keywords = ["network", "scanner", "security", "arp", "monitoring", "flask"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
     "Topic :: System :: Networking",
     "Topic :: Security",
 ]
-dependencies = []
+dependencies = ["Flask>=3.0,<4.0"]
 
 [project.optional-dependencies]
 arp = ["scapy>=2.5"]
 
 [project.scripts]
-hns = "scanner.cli:main"
+hns = "hns.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["scanner*"]
+include = ["hns*"]

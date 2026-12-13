@@ -1,7 +1,7 @@
 import unittest
 
-from scanner.device import Device, guess_os
-from scanner.portscan import describe_ports, parse_ports
+from hns.device import Device, guess_os
+from hns.portscan import describe_ports, parse_ports
 
 
 class DeviceTests(unittest.TestCase):

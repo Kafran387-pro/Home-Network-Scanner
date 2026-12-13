@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scanner.device import Device
-from scanner.storage import Store
+from hns.device import Device
+from hns.storage import Store
 
 
 class StorageTests(unittest.TestCase):
