@@ -71,6 +71,8 @@ document.addEventListener('DOMContentLoaded', () => {
     modeLiveBtn: document.getElementById('modeLiveBtn'),
     modeDemoBtn: document.getElementById('modeDemoBtn'),
     modeSwitcher: document.getElementById('mode-switcher'),
+    sidebarToggle: document.getElementById('sidebarToggle'),
+    sidebarOverlay: document.getElementById('sidebarOverlay'),
     connectionStatus: document.getElementById('connection-status'),
     agentUrl: document.getElementById('agentUrl'),
     agentToken: document.getElementById('agentToken'),
@@ -141,6 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   loadHistory();
+  setupNavigation(bindTap);
 
   // The agent can serve this dashboard on http://<pc-ip>:5000/. When it does,
   // window.__HNS_AGENT_ORIGIN__ is injected when the agent serves this page:
@@ -174,6 +177,117 @@ document.addEventListener('DOMContentLoaded', () => {
   connectToAgent({ autoSwitch: savedMode !== 'demo' });
   startHealthChecks();
 });
+
+// ---------------------------------------------------------------
+// Sidebar navigation / views
+// ---------------------------------------------------------------
+// Each sidebar entry maps a hash to one view. The original section IDs
+// (#devices, #risk-assessment, #export, #scan-history) are still the targets,
+// and legacy links keep working, so nothing that linked to them breaks.
+const VIEW_ALIASES = {
+  overview: 'overview',
+  devices: 'devices',
+  'risk-assessment': 'security',
+  security: 'security',
+  'scan-history': 'history',
+  history: 'history',
+  export: 'reports',
+  reports: 'reports',
+  settings: 'settings'
+};
+
+function viewForHash(hash) {
+  const raw = String(hash || '').replace(/^#/, '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(VIEW_ALIASES, raw) ? VIEW_ALIASES[raw] : null;
+}
+
+function showView(name, { scroll = false } = {}) {
+  const view = document.querySelector('.view[data-view="' + name + '"]');
+  if (!view) return false;
+
+  document.querySelectorAll('.view').forEach((candidate) => {
+    const active = candidate === view;
+    candidate.hidden = !active;
+    candidate.classList.toggle('is-active', active);
+  });
+
+  document.querySelectorAll('[data-view-link]').forEach((link) => {
+    const active = viewForHash(link.getAttribute('href')) === name;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+
+  if (scroll) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  return true;
+}
+
+function setSidebar(open, { restoreFocus = true } = {}) {
+  const wasOpen = document.body.classList.contains('sidebar-open');
+  document.body.classList.toggle('sidebar-open', open);
+  if (dom.sidebarToggle) dom.sidebarToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (dom.sidebarOverlay) dom.sidebarOverlay.hidden = !open;
+  if (!open && wasOpen && restoreFocus && dom.sidebarToggle && window.innerWidth <= 980) {
+    dom.sidebarToggle.focus({ preventScroll: true });
+  }
+}
+
+function setupNavigation(bindTap) {
+  if (!document.querySelector('.view')) return;
+
+  const goToView = (hash) => {
+    const view = viewForHash(hash);
+    if (!view) return;
+    if (location.hash !== hash) {
+      try { history.pushState(null, '', hash); } catch { /* file:// or sandboxed */ }
+    }
+    setSidebar(false, { restoreFocus: false });
+    showView(view, { scroll: true });
+  };
+
+  document.querySelectorAll('[data-view-link]').forEach((link) => {
+    link.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0 ||
+          event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const hash = link.getAttribute('href');
+      if (!hash || hash.charAt(0) !== '#') return;
+      event.preventDefault();
+      goToView(hash);
+    });
+  });
+
+  bindTap(dom.sidebarToggle, () => {
+    setSidebar(!document.body.classList.contains('sidebar-open'));
+  });
+  if (dom.sidebarOverlay) {
+    dom.sidebarOverlay.addEventListener('click', () => setSidebar(false));
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && document.body.classList.contains('sidebar-open')) {
+      setSidebar(false);
+    }
+  });
+
+  window.addEventListener('popstate', () => {
+    const view = viewForHash(location.hash);
+    if (view) showView(view, { scroll: true });
+  });
+  window.addEventListener('hashchange', () => {
+    // Manual hash edits and the original quick links still select a view.
+    const view = viewForHash(location.hash);
+    if (view) showView(view, { scroll: true });
+  });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 980 && document.body.classList.contains('sidebar-open')) {
+      setSidebar(false, { restoreFocus: false });
+    }
+  });
+
+  showView(viewForHash(location.hash) || 'overview');
+}
 
 // ---------------------------------------------------------------
 // Agent communication
