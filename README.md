@@ -47,6 +47,36 @@ py -u agent.py --lan
 
 Then, in the page's **Live Mode** panel, set the agent address to `http://<your-pc-ip>:5000` (for example `http://192.168.1.10:5000`) and press **Connect**. Allow the agent through the Windows firewall on a private network. Anyone on the same network can reach the agent while `--lan` is active, so stop it when you are done.
 
+> Mobile browsers block plain `http://` requests made from an `https://` page (mixed content). On a phone, Live Mode therefore only works when the page itself is opened over `http://` (for example a local copy served with `py -m http.server`, or the agent URL opened directly). Demo Mode works everywhere, and the switch always changes the mode - it just reports "agent offline" when the browser refuses the request.
+
+### Mobile Live/Demo switch
+
+The switch is two explicit buttons (`Live` / `Demo`) rather than one toggle, so a single tap always selects exactly one mode:
+
+- Tapping **Demo** switches immediately and shows clearly labelled sample data.
+- Tapping **Live** switches immediately and then probes the agent in the background. If the agent is unreachable, the dashboard stays in Live Mode, shows an "agent offline" explanation and never renders demo rows.
+- Both buttons are 48 px tall on screens <= 720 px wide and are not covered by toasts or the header, so taps register on iOS Safari and Android Chrome.
+
+### Deploying to GitHub Pages
+
+`.github/workflows/deploy-pages.yml` copies `index.html`, `css/` and `js/` into `_site/` and pushes them to the `gh-pages` branch with `peaceiris/actions-gh-pages`.
+
+The workflow declares the token permission it needs:
+
+```yaml
+permissions:
+  contents: write
+```
+
+Without it the push fails with `Permission to <owner>/<repo>.git denied to github-actions[bot]. HTTP 403`.
+
+Two one-time repository settings must match:
+
+1. **Settings → Actions → General → Workflow permissions**: allow **Read and write permissions** (an organisation policy can override the workflow-level `permissions:` block).
+2. **Settings → Pages → Source**: **Deploy from a branch** → branch `gh-pages`, folder `/ (root)`.
+
+`GITHUB_TOKEN` is provided automatically by Actions; no secret has to be created.
+
 ### What the dashboard shows
 
 | Column | Meaning |

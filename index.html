@@ -27,10 +27,15 @@
         </ul>
       </nav>
 
-      <!-- One-click mode switcher -->
+      <!-- One-tap mode switcher (two explicit buttons: reliable on touch screens) -->
       <div class="mode-switcher" id="mode-switcher">
-        <span id="mode-badge" class="mode-badge demo">DEMO MODE</span>
-        <button id="mode-switch" class="mode-btn" type="button" title="Toggle between Live and Demo mode">Switch to Live</button>
+        <span id="mode-badge" class="mode-badge demo" role="status" aria-live="polite">DEMO MODE</span>
+        <div class="mode-toggle" role="group" aria-label="Scan mode">
+          <button id="modeLiveBtn" class="mode-btn mode-btn-live" type="button"
+                  aria-pressed="false" title="Use real scan results from the local agent">Live</button>
+          <button id="modeDemoBtn" class="mode-btn mode-btn-demo" type="button"
+                  aria-pressed="true" title="Use clearly labelled sample data">Demo</button>
+        </div>
       </div>
     </div>
   </header>

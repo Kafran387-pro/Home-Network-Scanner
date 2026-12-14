@@ -120,12 +120,21 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   transition: var(--transition);
 }
 .mode-badge.live { color: var(--success); border-color: var(--success); }
+.mode-toggle {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  background: rgba(255, 255, 255, 0.04);
+}
 .mode-btn {
-  background: var(--success);
-  color: #05230F;
+  background: transparent;
+  color: var(--text-secondary);
   border: none;
-  padding: clamp(10px, 2vw, 14px) clamp(14px, 3vw, 20px);
+  padding: clamp(8px, 2vw, 12px) clamp(14px, 3vw, 20px);
   min-height: 44px;
+  min-width: 76px;
   border-radius: var(--radius);
   font-size: clamp(14px, 4vw, 16px);
   font-weight: 600;
@@ -133,9 +142,17 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   font-family: inherit;
   transition: var(--transition);
   white-space: nowrap;
+  /* Reliable taps on iOS Safari and Android Chrome */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  pointer-events: auto;
+  position: relative;
+  z-index: 1;
 }
-.mode-btn:hover { filter: brightness(1.1); }
-.mode-switcher.live .mode-btn { background: var(--warning); color: #1F0D00; }
+.mode-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.mode-btn[aria-pressed="true"] { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+.mode-btn-live[aria-pressed="true"] { background: var(--success); color: #05230F; }
+.mode-btn-demo[aria-pressed="true"] { background: var(--warning); color: #1F0D00; }
 
 /* ============================================================
    Layout
@@ -520,6 +537,8 @@ nav a:hover { color: var(--accent); background: rgba(74, 222, 128, 0.1); }
   z-index: 1000;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   animation: toast-in 0.2s ease;
+  /* Never swallow taps meant for the buttons underneath. */
+  pointer-events: none;
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
@@ -540,10 +559,15 @@ button:focus-visible, a:focus-visible, input:focus-visible {
 
 @media (max-width: 720px) {
   body { font-size: 16px; } /* preserve base */
-  .navbar-inner { flex-direction: column; align-items: center; text-align: center; }
+  /* A tall stacked header would eat a quarter of a phone screen if it stayed
+     sticky, so it scrolls away on small screens. */
+  .navbar { position: static; padding: 0.6rem 0.75rem; }
+  .navbar-inner { flex-direction: column; align-items: center; text-align: center; gap: 0.5rem; }
   .logo { justify-content: center; }
   nav ul { justify-content: center; flex-wrap: wrap; }
-  .mode-switcher { justify-content: center; }
+  .mode-switcher { justify-content: center; width: 100%; }
+  .mode-toggle { width: 100%; }
+  .mode-btn { flex: 1 1 0; min-height: 48px; }
   h2 { font-size: clamp(22px, 8vw, 26px); }
   .scan-section { padding: clamp(1rem, 4vw, 1.25rem); }
   .input-group { flex-direction: column; }

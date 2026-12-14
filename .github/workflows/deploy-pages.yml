@@ -1,0 +1,61 @@
+name: Deploy Home Network Scanner to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The deploy step pushes the built site to the gh-pages branch using the
+# repository GITHUB_TOKEN. Without `contents: write` that push is rejected with
+# "Permission ... denied to github-actions[bot]. HTTP 403".
+permissions:
+  contents: write
+
+# Never run two deployments at the same time.
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify website files
+        run: |
+          set -euo pipefail
+          echo "Checking index.html exists..."
+          ls -la index.html
+          echo "Checking CSS file..."
+          ls -la css/style.css
+          echo "Checking JS file..."
+          ls -la js/script.js
+
+      - name: Prepare static site
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp index.html _site/
+          cp -r css js _site/
+          # Optional assets: copy them only when present so the build never fails.
+          if [ -d images ]; then cp -r images _site/; fi
+          if [ -f static/favicon.svg ] && [ ! -f _site/images/favicon.svg ]; then
+            mkdir -p _site/images
+            cp static/favicon.svg _site/images/favicon.svg
+          fi
+          # Stop GitHub Pages from running Jekyll over the static files.
+          touch _site/.nojekyll
+          echo "Site contents:"
+          find _site -type f | sort
+
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./_site
+          publish_branch: gh-pages
+          keep_files: false
+          user_name: "Kafran387-pro"
+          user_email: "kafran387@gmail.com"

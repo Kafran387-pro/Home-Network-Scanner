@@ -65,7 +65,8 @@ document.addEventListener('DOMContentLoaded', () => {
     exportBtn: document.getElementById('exportBtn'),
     subnetInput: document.getElementById('subnetInput'),
     modeBadge: document.getElementById('mode-badge'),
-    modeBtn: document.getElementById('mode-switch'),
+    modeLiveBtn: document.getElementById('modeLiveBtn'),
+    modeDemoBtn: document.getElementById('modeDemoBtn'),
     modeSwitcher: document.getElementById('mode-switcher'),
     connectionStatus: document.getElementById('connection-status'),
     agentUrl: document.getElementById('agentUrl'),
@@ -92,7 +93,22 @@ document.addEventListener('DOMContentLoaded', () => {
   dom.stopBtn.addEventListener('click', stopScan);
   dom.refreshBtn.addEventListener('click', refreshResults);
   dom.exportBtn.addEventListener('click', exportCSV);
-  dom.modeBtn.addEventListener('click', toggleMode);
+
+  // Mode switch: two explicit buttons so a single tap always resolves to one
+  // mode on touch screens (no toggle ambiguity, no swallowed clicks).
+  if (dom.modeLiveBtn) {
+    dom.modeLiveBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      selectMode('live');
+    });
+  }
+  if (dom.modeDemoBtn) {
+    dom.modeDemoBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      selectMode('demo');
+    });
+  }
+
   if (dom.agentConnectBtn) dom.agentConnectBtn.addEventListener('click', applyAgentUrl);
   if (dom.agentUrl) {
     dom.agentUrl.addEventListener('keydown', (e) => {
@@ -198,8 +214,8 @@ function startHealthChecks() {
     } catch {
       agentOnline = false;
       updateModeUI();
-      toast('Agent went offline - switched to Demo Mode.', 'error');
-      if (currentMode === 'live') setMode('demo', { silent: true });
+      // Report the drop, but leave the switch where the user put it.
+      toast('Agent went offline - press Live to reconnect, or use Demo Mode.', 'error');
     }
   }, 15000);
 }
@@ -207,35 +223,64 @@ function startHealthChecks() {
 function agentLost() {
   agentOnline = false;
   scanning = false;
-  setMode('demo', { silent: true });
+  // Keep the mode the user picked: a failed agent call must not silently flip
+  // the switch back to Demo, which looked like "the button does nothing".
   updateModeUI();
-  toast('Agent connection lost - switched to Demo Mode.', 'error');
+  toast('Agent connection lost - press Live to reconnect, or use Demo Mode.', 'error');
 }
 
 // ---------------------------------------------------------------
-// Mode handling (one-click toggle)
+// Mode handling (one-tap switch, works the same on desktop and mobile)
 // ---------------------------------------------------------------
-async function toggleMode() {
+function selectMode(mode) {
   if (scanning) { toast('Cannot switch mode during an active scan.', 'error'); return; }
 
-  if (currentMode === 'live') {
+  if (mode === 'demo') {
     setMode('demo');
     return;
   }
-  // Adopt any address the user typed before asking for Live Mode.
+
+  // Live: switch immediately so the button state is never misleading, then
+  // check the agent in the background. A phone without a reachable agent still
+  // shows LIVE MODE plus an explicit "agent offline" explanation.
   const typed = dom.agentUrl ? normalizeAgentUrl(dom.agentUrl.value) : agentUrl;
   if (typed !== agentUrl) {
     agentUrl = typed;
     if (dom.agentUrl) dom.agentUrl.value = typed;
   }
-  // trying to go live - check agent first
-  const ok = await connectToAgent({ autoSwitch: false });
-  if (ok) {
-    storage.set('hns_agent_url', agentUrl);
-    setMode('live');
-  } else {
-    toast('No agent at ' + agentUrl + '. Start it with: py agent.py', 'error');
+  setMode('live');
+  connectToAgent({ autoSwitch: false }).then((ok) => {
+    if (ok) {
+      storage.set('hns_agent_url', agentUrl);
+    } else {
+      toast(agentOfflineHint(), 'error');
+    }
+  });
+}
+
+// Kept for keyboard shortcuts / backwards compatibility.
+function toggleMode() {
+  selectMode(currentMode === 'live' ? 'demo' : 'live');
+}
+
+// A phone cannot reach 127.0.0.1 on your PC, and desktop browsers block plain
+// http requests made from an https page to a LAN address.
+function isLoopbackAgent() {
+  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(agentUrl);
+}
+function mixedContentBlocked() {
+  return location.protocol === 'https:' && /^http:\/\//i.test(agentUrl) && !isLoopbackAgent();
+}
+function agentOfflineHint() {
+  if (mixedContentBlocked()) {
+    return 'Agent unreachable: this https page cannot call http://' +
+      agentUrl.replace(/^https?:\/\//i, '') +
+      '. Open the page over http (or run it locally) to scan from this device.';
   }
+  if (!isLoopbackAgent()) {
+    return 'No agent at ' + agentUrl + '. Start it with: py agent.py --lan';
+  }
+  return 'Agent offline. Start it with: py agent.py';
 }
 
 function setMode(mode, opts = {}) {
@@ -256,9 +301,14 @@ function updateModeUI() {
   dom.modeBadge.className = 'mode-badge ' + (live ? 'live' : 'demo');
   dom.modeBadge.setAttribute('role', 'status');
   dom.modeBadge.setAttribute('aria-live', 'polite');
-  dom.modeBtn.textContent = live ? 'Switch to Demo' : 'Switch to Live';
-  dom.modeBtn.setAttribute('aria-pressed', live ? 'true' : 'false');
-  dom.modeBtn.setAttribute('aria-label', live ? 'Switch to Demo Mode' : 'Switch to Live Mode');
+  if (dom.modeLiveBtn) {
+    dom.modeLiveBtn.setAttribute('aria-pressed', live ? 'true' : 'false');
+    dom.modeLiveBtn.classList.toggle('active', live);
+  }
+  if (dom.modeDemoBtn) {
+    dom.modeDemoBtn.setAttribute('aria-pressed', live ? 'false' : 'true');
+    dom.modeDemoBtn.classList.toggle('active', !live);
+  }
   dom.modeSwitcher.classList.toggle('live', live);
 
   // Info panels
@@ -271,8 +321,17 @@ function updateModeUI() {
     statusHtml = '<span style="color: var(--success);">Agent online at ' + escapeHtml(agentUrl) +
       '</span> - ' + (live ? 'Live Mode active.' : 'Live Mode available, currently showing Demo data.');
   } else {
-    statusHtml = '<span style="color: var(--warning);">Agent offline - Demo Mode only.</span> ' +
-      'Start it with <code>py agent.py</code> and the page will detect it.';
+    let hint;
+    if (isLoopbackAgent()) {
+      hint = 'Start it with <code>py agent.py</code> and press <strong>Live</strong> again.';
+    } else if (mixedContentBlocked()) {
+      hint = 'This https page cannot call an http agent address. Open the site over http on this device.';
+    } else {
+      hint = 'Start it with <code>py agent.py --lan</code> and press <strong>Live</strong> again.';
+    }
+    statusHtml = '<span style="color: var(--warning);">Agent offline - ' +
+      (live ? 'Live Mode selected, waiting for the agent.' : 'Demo Mode only.') +
+      '</span> ' + hint;
   }
   dom.connectionStatus.innerHTML = statusHtml;
 
