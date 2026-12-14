@@ -59,23 +59,28 @@ The switch is two explicit buttons (`Live` / `Demo`) rather than one toggle, so 
 
 ### Deploying to GitHub Pages
 
-`.github/workflows/deploy-pages.yml` copies `index.html`, `css/` and `js/` into `_site/` and pushes them to the `gh-pages` branch with `peaceiris/actions-gh-pages`.
+`.github/workflows/deploy-pages.yml` uses the official GitHub Pages actions and never runs `git push`:
 
-The workflow declares the token permission it needs:
+1. `actions/checkout` reads the repo.
+2. `actions/configure-pages` prepares the Pages metadata.
+3. A build step copies `index.html`, `css/`, `js/` (and the favicon) into `_site/` - no Python and no third-party build is needed.
+4. `actions/upload-pages-artifact` packages `_site/`.
+5. `actions/deploy-pages` publishes the artifact.
+
+The workflow requests exactly the three permissions that flow needs:
 
 ```yaml
 permissions:
-  contents: write
+  contents: read    # checkout only
+  pages: write      # create the deployment
+  id-token: write   # OIDC token used by deploy-pages
 ```
 
-Without it the push fails with `Permission to <owner>/<repo>.git denied to github-actions[bot]. HTTP 403`.
+One repository setting must be active (one-time, GitHub UI):
 
-Two repository settings must be correct (one-time, in the GitHub UI):
+- **Settings → Pages → Source**: **GitHub Actions** (not "Deploy from a branch").
 
-1. **Settings → Actions → General → Workflow permissions**: allow **Read and write permissions** (an organisation policy can override the workflow-level `permissions:` block).
-2. **Settings → Pages → Source**: **Deploy from a branch** → branch `gh-pages`, folder `/ (root)`. (`main` / `/ (root)` also works, because the site files live at the repository root.)
-
-`GITHUB_TOKEN` is provided automatically by Actions; no secret has to be created.
+If the source is still set to a branch, the deploy job fails with a Pages configuration error even though the build job succeeds. `GITHUB_TOKEN` is provided automatically by Actions; no secret has to be created and no Render/Python host is involved.
 
 ### What the dashboard shows
 

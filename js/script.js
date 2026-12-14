@@ -88,28 +88,36 @@ document.addEventListener('DOMContentLoaded', () => {
     scanHistory: document.getElementById('scan-history')
   });
 
+  // Touch-friendly tap binding. Mobile browsers are inconsistent: iOS Safari
+  // fires touchend followed by a click, some Android browsers fire only one.
+  // Binding both and de-duplicating inside a short window means a single tap
+  // always runs exactly one action.
+  function bindTap(el, handler) {
+    if (!el) return;
+    let lastRun = 0;
+    const run = (event) => {
+      if (event && event.type === 'touchend') event.preventDefault();
+      const now = Date.now();
+      if (now - lastRun < 350) return;
+      lastRun = now;
+      handler(event);
+    };
+    el.addEventListener('touchend', run, { passive: false });
+    el.addEventListener('click', run);
+  }
+
   // Event listeners - every button is wired here
-  dom.scanBtn.addEventListener('click', startScan);
-  dom.stopBtn.addEventListener('click', stopScan);
-  dom.refreshBtn.addEventListener('click', refreshResults);
-  dom.exportBtn.addEventListener('click', exportCSV);
+  bindTap(dom.scanBtn, () => startScan());
+  bindTap(dom.stopBtn, () => stopScan());
+  bindTap(dom.refreshBtn, () => refreshResults());
+  bindTap(dom.exportBtn, () => exportCSV());
 
   // Mode switch: two explicit buttons so a single tap always resolves to one
   // mode on touch screens (no toggle ambiguity, no swallowed clicks).
-  if (dom.modeLiveBtn) {
-    dom.modeLiveBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      selectMode('live');
-    });
-  }
-  if (dom.modeDemoBtn) {
-    dom.modeDemoBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      selectMode('demo');
-    });
-  }
+  bindTap(dom.modeLiveBtn, () => selectMode('live'));
+  bindTap(dom.modeDemoBtn, () => selectMode('demo'));
 
-  if (dom.agentConnectBtn) dom.agentConnectBtn.addEventListener('click', applyAgentUrl);
+  bindTap(dom.agentConnectBtn, () => applyAgentUrl());
   if (dom.agentUrl) {
     dom.agentUrl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); applyAgentUrl(); }

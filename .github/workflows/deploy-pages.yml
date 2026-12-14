@@ -1,61 +1,77 @@
-name: Deploy Home Network Scanner to GitHub Pages
+name: Deploy static site to GitHub Pages
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-# The deploy step pushes the built site to the gh-pages branch using the
-# repository GITHUB_TOKEN. Without `contents: write` that push is rejected with
-# "Permission ... denied to github-actions[bot]. HTTP 403".
+# Official GitHub Pages deployment:
+#   contents: read  - only read the repository
+#   pages: write    - create the Pages deployment
+#   id-token: write - required to obtain the OIDC token used by deploy-pages
+# Nothing is pushed back to the repository, so no `contents: write` is needed.
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
-# Never run two deployments at the same time.
+# One Pages deployment at a time; do not cancel a deployment in progress.
 concurrency:
-  group: pages-deploy
-  cancel-in-progress: true
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  build:
+    name: Build static site
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify website files
-        run: |
-          set -euo pipefail
-          echo "Checking index.html exists..."
-          ls -la index.html
-          echo "Checking CSS file..."
-          ls -la css/style.css
-          echo "Checking JS file..."
-          ls -la js/script.js
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
 
-      - name: Prepare static site
+      - name: Build static site (_site)
         run: |
           set -euo pipefail
+          rm -rf _site
           mkdir -p _site
+
+          # Only the static frontend is published - Python is never required.
           cp index.html _site/
           cp -r css js _site/
-          # Optional assets: copy them only when present so the build never fails.
+
+          # Optional assets, copied only when present.
           if [ -d images ]; then cp -r images _site/; fi
           if [ -f static/favicon.svg ] && [ ! -f _site/images/favicon.svg ]; then
             mkdir -p _site/images
             cp static/favicon.svg _site/images/favicon.svg
           fi
-          # Stop GitHub Pages from running Jekyll over the static files.
+
+          # Stop Jekyll from processing the static files.
           touch _site/.nojekyll
-          echo "Site contents:"
+
+          # Fail fast if an asset referenced by index.html is missing.
+          for f in _site/index.html _site/css/style.css _site/js/script.js _site/images/favicon.svg; do
+            test -f "$f" || { echo "Missing required asset: $f"; exit 1; }
+          done
+
+          echo "Published files:"
           find _site -type f | sort
 
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./_site
-          publish_branch: gh-pages
-          keep_files: false
-          user_name: "Kafran387-pro"
-          user_email: "kafran387@gmail.com"
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
