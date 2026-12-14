@@ -70,10 +70,10 @@ permissions:
 
 Without it the push fails with `Permission to <owner>/<repo>.git denied to github-actions[bot]. HTTP 403`.
 
-Two one-time repository settings must match:
+Two repository settings must be correct (one-time, in the GitHub UI):
 
 1. **Settings → Actions → General → Workflow permissions**: allow **Read and write permissions** (an organisation policy can override the workflow-level `permissions:` block).
-2. **Settings → Pages → Source**: **Deploy from a branch** → branch `gh-pages`, folder `/ (root)`.
+2. **Settings → Pages → Source**: **Deploy from a branch** → branch `gh-pages`, folder `/ (root)`. (`main` / `/ (root)` also works, because the site files live at the repository root.)
 
 `GITHUB_TOKEN` is provided automatically by Actions; no secret has to be created.
 
