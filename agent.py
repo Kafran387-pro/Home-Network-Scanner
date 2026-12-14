@@ -26,18 +26,44 @@ from datetime import datetime
 import ipaddress
 import itertools
 import json
+import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 # ------------------------------------------------------------------
 # Configuration
 # ------------------------------------------------------------------
 HOST = '127.0.0.1'          # local only - never exposed to the network
 PORT = 5000
+
+# Security: when the agent is reachable from the LAN (--lan / --host 0.0.0.0)
+# every API call requires a per-run access code. The agent injects the code
+# into the dashboard it serves, so the same-origin page needs no typing; other
+# pages (e.g. the https GitHub Pages tab) must paste it into the Live panel.
+AUTH_REQUIRED = False
+ACCESS_TOKEN = ''
+PAGES_ORIGIN = 'https://kafran387-pro.github.io'
+
+# The agent also serves the dashboard itself, so a phone can open
+# http://<pc-ip>:5000/ and get the page AND the API from the same origin. That
+# avoids the mixed-content block that stops an https:// GitHub Pages tab from
+# calling an http:// LAN agent. Only these files are exposed: no directory
+# listing, no path traversal, no Python requirement.
+SITE_ROOT = os.path.dirname(os.path.abspath(__file__))
+STATIC_FILES = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/index.html': ('index.html', 'text/html; charset=utf-8'),
+    '/css/style.css': ('css/style.css', 'text/css; charset=utf-8'),
+    '/js/script.js': ('js/script.js', 'application/javascript; charset=utf-8'),
+    '/images/favicon.svg': ('images/favicon.svg', 'image/svg+xml'),
+    '/favicon.svg': ('images/favicon.svg', 'image/svg+xml'),
+}
 MAX_HOSTS = 256            # never sweep more than 256 hosts on initial sweep
 SUBNET_SWEEP_STRATEGY = 'smart'  # 'smart' | 'full' - 'smart' uses ARP + probes
 PING_TIMEOUT_MS = 400       # per-host ping timeout
@@ -462,13 +488,63 @@ class AgentHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # silence per-request logging
         pass
 
+    def _origin_allowed(self, origin):
+        """Allow same-origin, the public dashboard, and local-network pages.
+
+        A private/loopback origin (e.g. a static copy served at
+        http://192.168.1.10:8081) is allowed so the dashboard can talk to the
+        agent from the same LAN. In LAN mode every API call still needs the
+        access code, so the token - not CORS - is the security boundary.
+        """
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return False
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return False
+        host_header = (self.headers.get('Host') or '').strip().lower()
+        if host_header and parsed.netloc.lower() == host_header:
+            return True
+        if origin == PAGES_ORIGIN:
+            return True
+        host = parsed.hostname
+        if host == 'localhost':
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+
     def _cors_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
-        # Chrome's Private Network Access preflight (HTTPS page -> localhost).
-        self.send_header('Access-Control-Allow-Private-Network', 'true')
-        self.send_header('Access-Control-Max-Age', '600')
+        # Never send a wildcard: only the agent's own page, the public
+        # dashboard and loopback dev servers may read API responses.
+        origin = self.headers.get('Origin')
+        if origin and self._origin_allowed(origin):
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers',
+                             'Content-Type, X-HNS-Token')
+            # Chrome's Private Network Access preflight (HTTPS -> localhost).
+            self.send_header('Access-Control-Allow-Private-Network', 'true')
+            self.send_header('Access-Control-Max-Age', '600')
+
+    def _authorized(self):
+        """LAN mode needs the per-run access code; loopback-only mode does not."""
+        if not AUTH_REQUIRED:
+            return True
+        supplied = self.headers.get('X-HNS-Token') or ''
+        if not supplied:
+            supplied = (parse_qs(urlsplit(self.path).query).get('token') or [''])[0]
+        return secrets.compare_digest(str(supplied), ACCESS_TOKEN)
+
+    def _deny(self):
+        self._json({
+            'error': 'unauthorized',
+            'auth_required': True,
+            'hint': 'Enter the access code printed by the agent.',
+        }, 401)
 
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode('utf-8')
@@ -479,6 +555,51 @@ class AgentHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    @staticmethod
+    def _js_string(value):
+        # Safe inside <script>: json.dumps escapes quotes, and '</' is split so
+        # a crafted Host header can never break out of the script element.
+        return json.dumps(str(value)).replace('</', '<\\/')
+
+    def _send_static(self, relpath, content_type):
+        """Serve one whitelisted dashboard file from the repository root."""
+        full = os.path.join(SITE_ROOT, relpath)
+        try:
+            with open(full, 'rb') as fh:
+                body = fh.read()
+        except OSError:
+            self._json({'error': 'not found',
+                        'hint': f'Missing dashboard file: {relpath}'}, 404)
+            return
+
+        # The page is served by the agent itself: tell the frontend its own
+        # origin (never a hardcoded localhost/laptop IP) and, in LAN mode, the
+        # access code. Same-origin requests then need no CORS and no typing.
+        if relpath == 'index.html':
+            host_header = (self.headers.get('Host') or '').strip()
+            origin = ''
+            if re.match(r'^[A-Za-z0-9.\-:\[\]]+$', host_header):
+                origin = 'http://' + host_header
+            token = ACCESS_TOKEN if AUTH_REQUIRED else ''
+            marker = (
+                '<script>'
+                'window.__HNS_AGENT_ORIGIN__=' + self._js_string(origin) + ';'
+                'window.__HNS_AGENT_TOKEN__=' + self._js_string(token) + ';'
+                '</script>\n</head>'
+            ).encode('utf-8')
+            body = body.replace(b'</head>', marker, 1)
+
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'SAMEORIGIN')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
     def do_OPTIONS(self):
         self.send_response(204)
         self._cors_headers()
@@ -488,7 +609,16 @@ class AgentHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split('?')[0]
 
-        if path in ('/', '/status'):
+        if path in STATIC_FILES:
+            relpath, content_type = STATIC_FILES[path]
+            self._send_static(relpath, content_type)
+            return
+
+        if not self._authorized():
+            self._deny()
+            return
+
+        if path == '/status':
             cidr = get_target_cidr()  # acquires the lock itself
             with state_lock:
                 payload = {
@@ -552,14 +682,29 @@ class AgentHandler(BaseHTTPRequestHandler):
     # ---------- POST endpoints ----------
     def do_POST(self):
         global target_cidr
+
+        # Read the body first. Denying an authorized request before draining
+        # its body makes Windows reset the connection, so the browser would see
+        # a network error instead of the real 401/400 response.
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            length = 0
+        if length > 64 * 1024:
+            self._json({'error': 'request too large'}, 413)
+            return
+        body = self.rfile.read(length) if length > 0 else b''
+
+        if not self._authorized():
+            self._deny()
+            return
         path = self.path.split('?')[0]
         if path != '/subnet':
             self._json({'error': 'not found'}, 404)
             return
 
-        length = int(self.headers.get('Content-Length') or 0)
         try:
-            data = json.loads(self.rfile.read(length).decode('utf-8') or '{}')
+            data = json.loads(body.decode('utf-8') or '{}')
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._json({'error': 'invalid JSON'}, 400)
             return
@@ -599,8 +744,30 @@ class AgentHandler(BaseHTTPRequestHandler):
 # ------------------------------------------------------------------
 # Entry point
 # ------------------------------------------------------------------
+def lan_addresses():
+    """Best-effort list of this machine's LAN IPv4 addresses (for the banner)."""
+    found = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith('127.'):
+                found.add(ip)
+    except OSError:
+        pass
+    try:
+        # No packets are sent; the OS only reports the preferred source IP.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(('8.8.8.8', 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith('127.'):
+                found.add(ip)
+    except OSError:
+        pass
+    return sorted(found)
+
+
 def main():
-    global HOST, PORT
+    global HOST, PORT, AUTH_REQUIRED, ACCESS_TOKEN
 
     import argparse
     parser = argparse.ArgumentParser(
@@ -611,6 +778,8 @@ def main():
                         help='bind address (default 127.0.0.1, or 0.0.0.0 with --lan)')
     parser.add_argument('--port', type=int, default=PORT,
                         help=f'port to listen on (default {PORT})')
+    parser.add_argument('--token', default=None,
+                        help='fixed access code for LAN mode (default: random per run)')
     args = parser.parse_args()
 
     if args.host:
@@ -619,21 +788,37 @@ def main():
         HOST = '0.0.0.0'
     PORT = args.port
 
+    # Loopback-only use stays frictionless; anything reachable from the LAN
+    # gets a per-run access code (the served dashboard receives it inline).
+    AUTH_REQUIRED = HOST not in ('127.0.0.1', 'localhost', '::1')
+    ACCESS_TOKEN = (args.token or secrets.token_urlsafe(9)) if AUTH_REQUIRED else ''
+
     shown = '127.0.0.1' if HOST in ('127.0.0.1', 'localhost') else HOST
     lan_warning = ''
     if HOST == '0.0.0.0':
-        lan_warning = ('\n  LAN MODE: the API is reachable by any device on your\n'
-                       '  network. Use only on networks you trust, and stop the\n'
-                       '  agent when you are done.\n')
+        lan_ips = lan_addresses()
+        lan_lines = ''.join(
+            f'  Phone / LAN dashboard: http://{ip}:{PORT}/\n' for ip in lan_ips)
+        lan_warning = (
+            '\n  LAN MODE: the dashboard and API are reachable by any device on\n'
+            '  your network. Every API call needs the access code shown above.\n'
+            '  Use only on networks you trust, and stop the agent when done.\n'
+            + lan_lines)
+
+    auth_line = (ACCESS_TOKEN if AUTH_REQUIRED
+                 else 'not required (loopback only)')
 
     print(r"""
 +-------------------------------------------------------------------+
 |  Home Network Scanner - Local Agent                               |
 |  ====================================                             |
 |  Agent URL : http://{host}:{port}
+|  Access code: {auth:<51}|
+|  Dashboard : http://{host}:{port}/   (serves the same page)        |
 |  Frontend  : https://kafran387-pro.github.io/Home-Network-Scanner/ |
 |  ====================================                             |
 |  Endpoints:                                                       |
+|    GET  /         -> dashboard (same page + API on one origin)     |
 |    GET  /status   -> agent + scan status                           |
 |    GET  /scan     -> start a scan                                  |
 |    GET  /stop     -> stop the running scan                         |
@@ -644,12 +829,14 @@ def main():
 |  Notes:                                                           |
 |   - Default bind is 127.0.0.1 only (this machine)                  |
 |   - Start with --lan to allow phones on the same Wi-Fi             |
+|   - --lan requires the access code above on every API call         |
+|   - Phones: open http://<pc-ip>:5000/ for Live Mode                |
 |   - Standard library only - no pip installs needed                 |
 |   - Windows Firewall may ask: allow on Private network             |
 |   - Only scan networks you own or have permission to test          |
 |  Press Ctrl+C to stop.                                             |
 +-------------------------------------------------------------------+
-{lan}""".format(host=shown, port=PORT, lan=lan_warning))
+{lan}""".format(host=shown, port=PORT, lan=lan_warning, auth=auth_line))
     try:
         server = HTTPServer((HOST, PORT), AgentHandler)
     except OSError as exc:

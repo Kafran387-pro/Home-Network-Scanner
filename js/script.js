@@ -1,11 +1,12 @@
 // Home Network Scanner - frontend (GitHub Pages, static)
-// Live Mode  -> real results from the local Python agent (http://127.0.0.1:5000)
+// Live Mode  -> real results from the local Python agent (same-origin agent
+//               dashboard, or a LAN address the agent prints on startup)
 // Demo Mode  -> clearly labelled sample data, never mixed with live results
 
-const DEFAULT_AGENT_URL = 'http://127.0.0.1:5000';
+const DEFAULT_AGENT_PORT = 5000;
 const AGENT_TIMEOUT_MS = 2500;
 const POLL_INTERVAL_MS = 1000;
-const MAX_POLLS = 60; // 60s timeout for a live scan
+const MAX_POLLS = 180; // 3 min: a full /24 sweep on a slow/VPN link can exceed 60s
 
 // Sample devices - ONLY ever used in Demo Mode
 const DEMO_DEVICES = [
@@ -27,7 +28,9 @@ let scanHistory = [];
 let pollCount = 0;
 let pollTimer = null;
 let healthTimer = null;
-let agentUrl = DEFAULT_AGENT_URL;
+let agentUrl = '';
+let agentToken = '';
+let lastAgentError = '';
 
 const dom = {};
 
@@ -70,6 +73,7 @@ document.addEventListener('DOMContentLoaded', () => {
     modeSwitcher: document.getElementById('mode-switcher'),
     connectionStatus: document.getElementById('connection-status'),
     agentUrl: document.getElementById('agentUrl'),
+    agentToken: document.getElementById('agentToken'),
     agentConnectBtn: document.getElementById('agentConnectBtn'),
     demoInfo: document.getElementById('demo-info'),
     liveInfo: document.getElementById('live-info'),
@@ -138,8 +142,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
   loadHistory();
 
-  agentUrl = normalizeAgentUrl(storage.get('hns_agent_url') || DEFAULT_AGENT_URL);
+  // The agent can serve this dashboard on http://<pc-ip>:5000/. When it does,
+  // window.__HNS_AGENT_ORIGIN__ is injected when the agent serves this page:
+  // use that origin for the API so a phone gets Live Mode with no mixed-content
+  // block and no address typing.
+  // The agent serves this dashboard on its own origin and injects the API
+  // base (plus the LAN access code). Nothing is hardcoded: a phone opening
+  // http://<pc-ip>:5000/ automatically talks to that same origin. On the
+  // https GitHub Pages site the field starts empty and the user opens the
+  // agent dashboard or enters the address it prints.
+  const savedAgentUrl = storage.get('hns_agent_url');
+  const savedAgentToken = storage.get('hns_agent_token');
+  if (window.__HNS_AGENT_ORIGIN__) {
+    agentUrl = normalizeAgentUrl(window.__HNS_AGENT_ORIGIN__);
+    agentToken = String(window.__HNS_AGENT_TOKEN__ || '');
+  } else {
+    agentUrl = normalizeAgentUrl(savedAgentUrl || defaultAgentUrl());
+    agentToken = savedAgentToken || '';
+  }
   if (dom.agentUrl) dom.agentUrl.value = agentUrl;
+  if (dom.agentToken) dom.agentToken.value = agentToken;
 
   const savedSubnet = storage.get('hns_subnet');
   dom.subnetInput.value = savedSubnet || '192.168.1.0/24';
@@ -158,16 +180,33 @@ document.addEventListener('DOMContentLoaded', () => {
 // ---------------------------------------------------------------
 function normalizeAgentUrl(raw) {
   let s = String(raw == null ? '' : raw).trim();
-  if (!s) return DEFAULT_AGENT_URL;
+  if (!s) return '';
   if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
   return s.replace(/\/+$/, '');
 }
 
+// No hardcoded localhost or laptop IP:
+//   - agent-served page  -> the injected origin (same origin as the page)
+//   - http static page   -> the same hostname the page was loaded from
+//   - https GitHub Pages -> empty; the user opens the agent dashboard or
+//                           enters the address printed by the agent
+function defaultAgentUrl(loc = location, injectedOrigin = window.__HNS_AGENT_ORIGIN__) {
+  if (injectedOrigin) return normalizeAgentUrl(injectedOrigin);
+  if (!loc || loc.protocol !== 'http:' || !loc.hostname) return '';
+  let host = String(loc.hostname);
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (host.includes(':')) host = '[' + host + ']';
+  return loc.protocol + '//' + host + ':' + DEFAULT_AGENT_PORT;
+}
+
 async function agentFetch(path, options = {}) {
+  if (!agentUrl) throw new Error('No agent address');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AGENT_TIMEOUT_MS);
+  const headers = Object.assign({}, options.headers || {});
+  if (agentToken) headers['X-HNS-Token'] = agentToken;
   try {
-    const res = await fetch(agentUrl + path, { ...options, signal: controller.signal });
+    const res = await fetch(agentUrl + path, { ...options, headers, signal: controller.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.json();
   } finally {
@@ -175,22 +214,34 @@ async function agentFetch(path, options = {}) {
   }
 }
 
-// "Connect" button in the Live panel: lets phones point at the PC's LAN IP.
+// "Connect" button in the Live panel: the address comes from the agent's own
+// banner (never baked into the page). The access code is only needed in LAN
+// mode when this page is not the one served by the agent.
 async function applyAgentUrl() {
   if (!dom.agentUrl) return;
   const next = normalizeAgentUrl(dom.agentUrl.value);
+  const nextToken = dom.agentToken ? dom.agentToken.value.trim() : '';
+  if (!next) {
+    toast('Enter the agent address printed when the agent starts.', 'error');
+    return;
+  }
   dom.agentUrl.value = next;
   const previous = agentUrl;
+  const previousToken = agentToken;
   agentUrl = next;
+  agentToken = nextToken;
   const ok = await connectToAgent({ autoSwitch: false });
   if (ok) {
     storage.set('hns_agent_url', next);
+    storage.set('hns_agent_token', nextToken);
     if (!scanning) setMode('live');
     toast('Connected to agent at ' + next, 'info');
   } else {
+    const reason = agentOfflineHint();
     agentUrl = previous;
+    agentToken = previousToken;
     dom.agentUrl.value = previous;
-    toast('No agent at ' + next + '. Start it with: py agent.py --lan', 'error');
+    toast(reason, 'error');
   }
 }
 
@@ -198,14 +249,16 @@ async function connectToAgent({ autoSwitch = false } = {}) {
   try {
     const status = await agentFetch('/status');
     agentOnline = true;
+    lastAgentError = '';
     if (status.subnet && !storage.get('hns_subnet')) {
       dom.subnetInput.value = status.subnet;
     }
     if (autoSwitch && !scanning) setMode('live', { silent: true, persist: false });
     updateModeUI();
     return true;
-  } catch {
+  } catch (err) {
     agentOnline = false;
+    lastAgentError = (err && err.message) ? err.message : 'network';
     updateModeUI();
     return false;
   }
@@ -256,6 +309,7 @@ function selectMode(mode) {
     agentUrl = typed;
     if (dom.agentUrl) dom.agentUrl.value = typed;
   }
+  if (dom.agentToken) agentToken = dom.agentToken.value.trim();
   setMode('live');
   connectToAgent({ autoSwitch: false }).then((ok) => {
     if (ok) {
@@ -276,14 +330,31 @@ function toggleMode() {
 function isLoopbackAgent() {
   return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(agentUrl);
 }
+// True when the dashboard itself runs on this machine (not on a phone/LAN device).
+function pageIsLocal() {
+  return location.protocol === 'file:' ||
+    /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(location.hostname);
+}
 function mixedContentBlocked() {
   return location.protocol === 'https:' && /^http:\/\//i.test(agentUrl) && !isLoopbackAgent();
 }
 function agentOfflineHint() {
+  if (!agentUrl) {
+    return 'No agent connected. Start the agent and open the dashboard URL it prints ' +
+      '("py agent.py --lan" for phones), then press Live again.';
+  }
+  if (lastAgentError === 'HTTP 401') {
+    return 'Access code required. Copy the code printed by the agent into the ' +
+      'Access code field and press Connect.';
+  }
   if (mixedContentBlocked()) {
-    return 'Agent unreachable: this https page cannot call http://' +
-      agentUrl.replace(/^https?:\/\//i, '') +
-      '. Open the page over http (or run it locally) to scan from this device.';
+    return 'This https page cannot call an http agent (' +
+      agentUrl.replace(/^https?:\/\//i, '') + '). Open the agent dashboard URL ' +
+      'printed by the agent on this device, or use Demo Mode.';
+  }
+  if (isLoopbackAgent() && !pageIsLocal()) {
+    return 'A phone cannot reach this computer through a loopback address. ' +
+      'Run "py agent.py --lan" and open the dashboard URL it prints on this device.';
   }
   if (!isLoopbackAgent()) {
     return 'No agent at ' + agentUrl + '. Start it with: py agent.py --lan';
@@ -328,12 +399,26 @@ function updateModeUI() {
   if (agentOnline) {
     statusHtml = '<span style="color: var(--success);">Agent online at ' + escapeHtml(agentUrl) +
       '</span> - ' + (live ? 'Live Mode active.' : 'Live Mode available, currently showing Demo data.');
+  } else if (!agentUrl) {
+    statusHtml = '<span style="color: var(--warning);">No agent connected - ' +
+      (live ? 'Live Mode selected.' : 'Demo Mode only.') +
+      '</span> Start the agent and open the dashboard URL it prints ' +
+      '(<code>py agent.py --lan</code> for phones), or enter the agent address above.';
   } else {
     let hint;
-    if (isLoopbackAgent()) {
+    if (lastAgentError === 'HTTP 401') {
+      hint = 'Access code required: copy the code printed in the agent window into ' +
+        'the <strong>Access code</strong> field and press <strong>Connect</strong>.';
+    } else if (isLoopbackAgent() && !pageIsLocal()) {
+      hint = 'A phone cannot reach a loopback address on your PC. Run ' +
+        '<code>py agent.py --lan</code> and open the dashboard URL it prints ' +
+        'on this device - the agent serves this same page.';
+    } else if (isLoopbackAgent()) {
       hint = 'Start it with <code>py agent.py</code> and press <strong>Live</strong> again.';
     } else if (mixedContentBlocked()) {
-      hint = 'This https page cannot call an http agent address. Open the site over http on this device.';
+      hint = 'This https page cannot call an http agent. ' +
+        '<a href="' + escapeHtml(agentUrl) + '/" target="_blank" rel="noopener">' +
+        'Open the agent dashboard on this device</a>.';
     } else {
       hint = 'Start it with <code>py agent.py --lan</code> and press <strong>Live</strong> again.';
     }

@@ -80,11 +80,21 @@
             <label class="field-label" for="agentUrl">Agent address</label>
             <div class="agent-url-row">
               <input type="url" id="agentUrl" class="subnet-input agent-url-input"
-                     placeholder="http://127.0.0.1:5000" spellcheck="false"
+                     placeholder="http://your-pc-ip:5000" spellcheck="false"
                      autocomplete="off" inputmode="url" aria-label="Local agent address">
               <button id="agentConnectBtn" class="refresh-btn" type="button">Connect</button>
             </div>
+
+            <label class="field-label" for="agentToken">Access code</label>
+            <div class="agent-url-row">
+              <input type="password" id="agentToken" class="subnet-input agent-url-input"
+                     placeholder="Code printed by the agent (LAN mode)"
+                     spellcheck="false" autocomplete="off" autocapitalize="off"
+                     aria-label="Agent access code">
+            </div>
+
             <p class="mode-details">On a phone or another device, enter your computer's LAN address (e.g. <code>http://192.168.1.10:5000</code>) and start the agent with <code>py agent.py --lan</code>.</p>
+            <p class="mode-details">Recommended for phones: start <code>py agent.py --lan</code>, then open the dashboard URL the agent prints (for example <code>http://&lt;your-pc-ip&gt;:5000/</code>). The agent serves this same dashboard on one origin, so Live Mode works without mixed-content blocking and fills the access code automatically.</p>
           </div>
 
           <div class="stats-grid">

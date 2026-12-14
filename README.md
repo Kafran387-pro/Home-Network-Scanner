@@ -6,7 +6,12 @@ A static, mobile-friendly network scanner dashboard for GitHub Pages, with an op
 
 ## Static site + local agent (current setup)
 
-The website is plain HTML/CSS/JS and is served from GitHub Pages. Browsers cannot perform ARP sweeps or raw scans, so real results come from a small Python agent you run on your own computer.
+There are two ways to open the same dashboard:
+
+- **GitHub Pages (https)** - the public site. Demo Mode works everywhere. Live Mode on this tab is limited by browser mixed-content rules (see below).
+- **Agent dashboard (http://your-pc-ip:port/)** - the agent serves the identical `index.html`, CSS and JS **and** the JSON API from one origin. This is the recommended way to use Live Mode, especially on a phone.
+
+Browsers cannot perform ARP sweeps or raw scans, so real results always come from the small Python agent on your own computer.
 
 - **Demo Mode** - sample devices, always labelled `DEMO`. Works with no agent and no install.
 - **Live Mode** - real IP / MAC / hostname / vendor / port data from the local agent.
@@ -16,13 +21,15 @@ The website is plain HTML/CSS/JS and is served from GitHub Pages. Browsers canno
 
 ```powershell
 cd Home-Network-Scanner
-py -u agent.py
+py -u agent.py            # this computer only (no access code)
+py -u agent.py --lan      # also reachable from phones on the same Wi-Fi
 ```
 
-The agent listens on `http://127.0.0.1:5000` (this machine only) and needs no pip packages.
+The agent needs no pip packages. In `--lan` mode it prints the dashboard URLs for this computer's LAN addresses and a random **access code** for the run. Use `--token <code>` if you want a fixed code.
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /` | serves the same dashboard (page + API on one origin) |
 | `GET /status` | agent + scan status, detected subnet |
 | `GET /scan` | start a scan |
 | `GET /stop` | stop the running scan |
@@ -30,24 +37,38 @@ The agent listens on `http://127.0.0.1:5000` (this machine only) and needs no pi
 | `GET /history` | summary of the last 5 scans |
 | `POST /subnet` | `{"cidr": "192.168.1.0/24"}` |
 
-### Open the site
+### Security model
 
-- Hosted: <https://kafran387-pro.github.io/Home-Network-Scanner/>
-- Local: open `index.html` directly, or run `py -m http.server 8080` and visit `http://127.0.0.1:8080/`.
-
-The page probes the agent on load. If it answers, Live Mode is enabled automatically; otherwise the page stays in Demo Mode and shows exactly why.
+- `--lan` (or any non-loopback bind) requires the per-run access code on every API call. The dashboard served by the agent receives the code inline, so same-origin use needs no typing; another page can paste it into the **Access code** field.
+- CORS is an allowlist, not `*`: the agent's own origin, `https://kafran387-pro.github.io` and loopback dev servers only. Other websites cannot read agent responses or start scans through a browser.
+- Only private/local IPv4 ranges (and the on-link IPv6 neighbour cache) can be scanned; public targets are rejected.
+- Loopback-only mode deliberately has no access code so desktop use stays frictionless.
+- The LAN dashboard is visible to every device on that network. Use a network you trust, allow the firewall on **Private** only, and stop the agent when finished. Plain HTTP on the LAN is not encrypted; the access code stops cross-site abuse, not a hostile network.
 
 ### Live Mode on a phone
 
-`127.0.0.1` on a phone means the phone itself, so phones must use your computer's LAN address. Start the agent so it accepts LAN connections:
+An `https://` page is not allowed to call a plain `http://` LAN address, and `127.0.0.1` on a phone means the phone itself. The reliable, realistic path is therefore the agent-served dashboard:
 
-```powershell
-py -u agent.py --lan
-```
+1. On the computer: `py -u agent.py --lan`.
+2. Copy the URL the agent prints, e.g. `Phone / LAN dashboard: http://192.168.1.10:5000/`.
+3. Open that URL on the phone (same Wi-Fi), allow the Windows firewall on a private network.
+4. The page loads from the agent, detects the injected origin and access code automatically, and Live Mode scans over the same origin - no mixed-content block and no address typing.
 
-Then, in the page's **Live Mode** panel, set the agent address to `http://<your-pc-ip>:5000` (for example `http://192.168.1.10:5000`) and press **Connect**. Allow the agent through the Windows firewall on a private network. Anyone on the same network can reach the agent while `--lan` is active, so stop it when you are done.
+Nothing is hardcoded: the frontend uses the origin injected by the agent, or the host it was served from. On the GitHub Pages tab no agent address is assumed; the Live panel asks for the address printed by the agent. That tab can still drive a **loopback** agent from a desktop browser, where browsers allow localhost access; a phone cannot.
 
-> Mobile browsers block plain `http://` requests made from an `https://` page (mixed content). On a phone, Live Mode therefore only works when the page itself is opened over `http://` (for example a local copy served with `py -m http.server`, or the agent URL opened directly). Demo Mode works everywhere, and the switch always changes the mode - it just reports "agent offline" when the browser refuses the request.
+### What browsers allow (honest limits)
+
+- **Mixed content**: Chrome, Safari and Firefox block `http://` subresource requests from an `https://` page. No JavaScript setting can disable this safely.
+- **Private Network Access**: Chrome may send an extra preflight when an https page calls a local address; the agent answers it, but mixed content still applies to a LAN IP.
+- **iOS**: the phone must be on the same Wi-Fi with no client isolation or VPN that hides the LAN; Safari may ask for local-network permission.
+- **Android**: Chrome's "Always use secure connections" can try to upgrade an `http://` LAN URL; open the printed `http://` address explicitly and allow local network access.
+- **HTTPS alternative**: an HTTPS reverse proxy or tunnel with a trusted certificate would also work, but it adds setup and trust requirements. The built-in agent stays plain HTTP on the approved private network.
+
+### Open the site
+
+- Hosted: <https://kafran387-pro.github.io/Home-Network-Scanner/>
+- Agent dashboard: the URL printed by the agent (recommended for Live Mode)
+- Local static copy: `py -m http.server 8080`, then `http://127.0.0.1:8080/`; this page derives the agent host from its own address.
 
 ### Mobile Live/Demo switch
 
