@@ -181,9 +181,30 @@ document.addEventListener('DOMContentLoaded', async () => {
   // agent dashboard or enters the address it prints.
   const savedAgentUrl = storage.get('hns_agent_url');
   const savedAgentToken = storage.get('hns_agent_token');
-  if (window.__HNS_AGENT_ORIGIN__) {
+
+  // Detect whether this page is served by the agent (same origin, injected
+  // origin/token) or loaded from an external host (GitHub Pages, static
+  // server, file://). On https pages without injection, LIVE mode cannot
+  // work because browsers block https->http mixed-content requests. The
+  // user must open the agent-served URL (http://<lan-ip>:5000/) instead.
+  const isAgentServed = Boolean(window.__HNS_AGENT_ORIGIN__);
+  const isHttpsExternal = location.protocol === 'https:' && !isAgentServed;
+
+  if (isAgentServed) {
     agentUrl = normalizeAgentUrl(window.__HNS_AGENT_ORIGIN__);
     agentToken = String(window.__HNS_AGENT_TOKEN__ || '');
+  } else if (isHttpsExternal) {
+    // GitHub Pages / external https: a saved localhost agent URL from local
+    // development is invalid here (127.0.0.1 means the user's browser, not
+    // the agent host). Clear it and default to Demo mode.
+    if (savedAgentUrl && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(savedAgentUrl)) {
+      storage.remove('hns_agent_url');
+      storage.remove('hns_agent_token');
+      if (dom.agentUrl) dom.agentUrl.value = '';
+      if (dom.agentToken) dom.agentToken.value = '';
+    }
+    agentUrl = '';
+    agentToken = '';
   } else {
     agentUrl = normalizeAgentUrl(savedAgentUrl || defaultAgentUrl());
     agentToken = savedAgentToken || '';
@@ -195,11 +216,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   dom.subnetInput.value = savedSubnet || '192.168.1.0/24';
 
   // Restore the last explicit choice. If the user never chose, default to Demo
-  // and upgrade to Live automatically when the agent answers.
+  // and upgrade to Live automatically when the agent answers. On external
+  // https pages, always default to Demo because Live mode cannot connect.
   const savedMode = storage.get('hns_mode');
+  const initialMode = isHttpsExternal ? 'demo' : (savedMode === 'live' ? 'live' : 'demo');
   renderEmpty();
-  setMode(savedMode === 'live' ? 'live' : 'demo', { silent: true, persist: false });
-  await connectToAgent({ autoSwitch: savedMode !== 'demo' });
+  setMode(initialMode === 'live' ? 'live' : 'demo', { silent: true, persist: false });
+  await connectToAgent({ autoSwitch: initialMode !== 'demo' });
   startHealthChecks();
   // If we know an agent address but it didn't answer at boot, start the
   // reconnection monitor so the agent is picked up as soon as it starts.
@@ -333,8 +356,10 @@ function normalizeAgentUrl(raw) {
 //   - agent-served page  -> the injected origin (same origin as the page)
 //   - http static page   -> the same hostname the page was loaded from
 //   - file:// page       -> http://127.0.0.1:5000 (local agent on this machine)
-//   - https GitHub Pages -> empty; the user opens the agent dashboard or
-//                           enters the address printed by the agent
+//   - https GitHub Pages -> empty; LIVE mode cannot work from an https page
+//                           calling an http agent (mixed content blocked).
+//                           Open the agent-served URL (http://<lan-ip>:5000/)
+//                           for Live Mode.
 function defaultAgentUrl(loc = location, injectedOrigin = window.__HNS_AGENT_ORIGIN__) {
   if (injectedOrigin) return normalizeAgentUrl(injectedOrigin);
   if (!loc) return '';
@@ -345,6 +370,10 @@ function defaultAgentUrl(loc = location, injectedOrigin = window.__HNS_AGENT_ORI
   if (loc.protocol === 'file:' || loc.protocol === 'oc-preview:') {
     return 'http://127.0.0.1:' + DEFAULT_AGENT_PORT;
   }
+  // https pages (e.g. GitHub Pages) cannot call an http agent due to
+  // mixed-content blocking. Return empty so the user is guided to open
+  // the agent-served URL instead.
+  if (loc.protocol === 'https:') return '';
   if (loc.protocol !== 'http:' || !loc.hostname) return '';
   let host = String(loc.hostname);
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
