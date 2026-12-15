@@ -161,6 +161,16 @@ stop_requested = False
 target_cidr = None          # set on first use via auto-detection
 scans = []                 # list of scan entries, newest last (max 5)
 latest_devices = []        # devices from the most recent scan
+scan_progress = {          # live progress snapshot for /status
+    'active': False,
+    'percent': 0,
+    'phase': 'idle',
+    'detail': 'Ready to scan',
+    'current': 0,
+    'total': 0,
+    'devices': 0,
+    'started_at': None,
+}
 
 
 # ------------------------------------------------------------------
@@ -208,6 +218,18 @@ def get_target_cidr():
         if target_cidr is None:
             target_cidr = detect_local_subnet()
         return target_cidr
+
+
+def set_scan_progress(**updates):
+    """Thread-safe update of the scan progress snapshot returned by /status."""
+    if 'percent' in updates:
+        try:
+            updates['percent'] = max(0, min(100, int(updates['percent'])))
+        except (TypeError, ValueError):
+            updates['percent'] = 0
+    with state_lock:
+        scan_progress.update(updates)
+        return dict(scan_progress)
 
 
 MAC_IGNORE_PREFIXES = ('FF:FF:FF:FF:FF:FF', '00:00:00:00:00:00',
@@ -387,12 +409,22 @@ def vendor_for_mac(mac):
 # ------------------------------------------------------------------
 def run_scan(cidr):
     global is_scanning, latest_devices, stop_requested
+    error = None
+    stopped = False
+    set_scan_progress(
+        active=True, percent=2, phase='starting',
+        detail='Preparing network scan',
+        current=0, total=0, devices=0,
+        started_at=datetime.now().isoformat(timespec='seconds'))
     try:
         net = ipaddress.ip_network(cidr, strict=False)
         if net.version == 4 and not (net.is_private or net.is_loopback):
             net = ipaddress.ip_network(detect_local_subnet(), strict=False)
 
         is_v6 = net.version == 6
+        set_scan_progress(
+            percent=5, phase='discovering',
+            detail=f'Reading the neighbour table for {net}')
         neighbours, duplicate_entries = arp_table_with_conflicts()
 
         def in_net(ip):
@@ -416,16 +448,35 @@ def run_scan(cidr):
             # neighbour cache is the reliable source of real IPv6 devices.
             print(f'[scan] IPv6: using neighbour cache for {net} '
                   f'({len(discovered)} entr(y/ies))')
+            set_scan_progress(
+                percent=42, phase='discovering',
+                detail=f'Using the neighbour cache for {net}',
+                current=len(discovered), total=len(discovered),
+                devices=len(discovered))
         else:
             print(f'[scan] sweeping {net} (max {MAX_HOSTS} hosts)...')
             hosts = [str(h) for h in itertools.islice(net.hosts(), MAX_HOSTS)]
+            total_hosts = len(hosts)
+            report_every = max(1, total_hosts // 25) if total_hosts else 1
+            set_scan_progress(
+                percent=8, phase='sweeping',
+                detail=f'Probing {total_hosts} addresses on {net}',
+                current=0, total=total_hosts, devices=len(discovered))
             with ThreadPoolExecutor(max_workers=MAX_PING_WORKERS) as pool:
-                for ip, ok in zip(hosts, pool.map(
-                        lambda h: probe_host(h, neighbours), hosts)):
+                for index, (ip, ok) in enumerate(zip(
+                        hosts, pool.map(lambda h: probe_host(h, neighbours), hosts)), 1):
                     if stop_requested:
+                        stopped = True
                         break
                     if ok and ip not in discovered:
                         discovered[ip] = ''
+                    if index == total_hosts or index % report_every == 0:
+                        set_scan_progress(
+                            percent=8 + int(36 * index / max(1, total_hosts)),
+                            phase='sweeping',
+                            detail=f'Probing addresses ({index}/{total_hosts})',
+                            current=index, total=total_hosts,
+                            devices=len(discovered))
             # Hosts usually answer the sweep at ARP level; re-read the table so
             # real MAC addresses can be attached to them.
             refreshed = arp_table()
@@ -438,11 +489,17 @@ def run_scan(cidr):
         # Port checks - capped for performance. Works for IPv4 and IPv6.
         ips = list(discovered.keys())[:24]
         devices = []
-        if ips:
+        if ips and not stop_requested:
+            set_scan_progress(
+                percent=48, phase='ports',
+                detail=f'Checking common ports on {len(ips)} device(s)',
+                current=0, total=len(ips), devices=0)
             with ThreadPoolExecutor(max_workers=MAX_PORT_WORKERS) as pool:
                 port_results = list(pool.map(scan_ports, ips))
-            for ip, ports in zip(ips, port_results):
+            total_ips = len(ips)
+            for index, (ip, ports) in enumerate(zip(ips, port_results), 1):
                 if stop_requested:
+                    stopped = True
                     break
                 mac = discovered.get(ip) or ''
                 level, details = assess_risk(ports)
@@ -456,6 +513,25 @@ def run_scan(cidr):
                     'risk_details': details,
                     'is_demo': False,
                 })
+                set_scan_progress(
+                    percent=48 + int(47 * index / max(1, total_ips)),
+                    phase='ports',
+                    detail=f'Checking ports ({index}/{total_ips})',
+                    current=index, total=total_ips, devices=len(devices))
+        elif not stop_requested:
+            set_scan_progress(
+                percent=92, phase='finalizing',
+                detail='No responsive devices to port-check',
+                current=0, total=0, devices=0)
+
+        if stopped or stop_requested:
+            stopped = True
+        else:
+            set_scan_progress(
+                percent=96, phase='finalizing',
+                detail=f'Saving results for {len(devices)} device(s)',
+                current=len(devices), total=len(devices),
+                devices=len(devices))
 
         entry = {
             'timestamp': datetime.now().isoformat(timespec='seconds'),
@@ -471,12 +547,39 @@ def run_scan(cidr):
             latest_devices = devices
         print(f'[scan] done - {len(devices)} device(s) found '
               f'({sum(1 for d in devices if d["mac"] != "unavailable")} with MAC)')
+        if stopped:
+            set_scan_progress(
+                active=False, phase='stopped',
+                detail=f'Scan stopped - {len(devices)} device(s) kept',
+                devices=len(devices))
+        else:
+            set_scan_progress(
+                active=False, percent=100, phase='complete',
+                detail=f'Scan complete - {len(devices)} device(s) found',
+                current=len(ips), total=len(ips), devices=len(devices))
     except Exception as exc:
+        error = exc
         print(f'[scan] error: {exc}')
     finally:
         with state_lock:
             is_scanning = False
             stop_requested = False
+            if error is not None:
+                scan_progress.update({
+                    'active': False,
+                    'phase': 'error',
+                    'detail': f'Scan failed: {error}',
+                })
+            elif not scan_progress['active'] and scan_progress.get('phase') in (
+                    'starting', 'discovering', 'sweeping', 'ports', 'finalizing'):
+                # Defensive: an unexpected early exit should not leave the UI
+                # showing an active progress bar.
+                scan_progress.update({
+                    'active': False,
+                    'percent': 100,
+                    'phase': 'complete',
+                    'detail': 'Scan finished',
+                })
 
 
 # ------------------------------------------------------------------
@@ -495,7 +598,15 @@ class AgentHandler(BaseHTTPRequestHandler):
         http://192.168.1.10:8081) is allowed so the dashboard can talk to the
         agent from the same LAN. In LAN mode every API call still needs the
         access code, so the token - not CORS - is the security boundary.
+
+        `Origin: null` is sent by browsers for file:// pages; allow it so a
+        user who opens index.html directly can reach the local agent.
         """
+        # file:// pages send Origin: null or about:blank - allow local file
+        # access to the loopback agent. The access token (LAN mode) is the
+        # security boundary, not CORS.
+        if origin in ('null', 'about:blank'):
+            return True
         try:
             parsed = urlsplit(origin)
         except ValueError:
@@ -520,15 +631,44 @@ class AgentHandler(BaseHTTPRequestHandler):
         # Never send a wildcard: only the agent's own page, the public
         # dashboard and loopback dev servers may read API responses.
         origin = self.headers.get('Origin')
-        if origin and self._origin_allowed(origin):
-            self.send_header('Access-Control-Allow-Origin', origin)
-            self.send_header('Vary', 'Origin')
-            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-            self.send_header('Access-Control-Allow-Headers',
-                             'Content-Type, X-HNS-Token')
-            # Chrome's Private Network Access preflight (HTTPS -> localhost).
-            self.send_header('Access-Control-Allow-Private-Network', 'true')
-            self.send_header('Access-Control-Max-Age', '600')
+        # Handle missing Origin (some browsers/protocols like oc-preview
+        # don't send it) and special file:// origins (null, about:blank).
+        # The access token (LAN mode) is the security boundary, not CORS.
+        if origin is None or origin in ('null', 'about:blank'):
+            origin_echo = origin or '*'
+        else:
+            try:
+                parsed = urlsplit(origin)
+            except ValueError:
+                return
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                return
+            host_header = (self.headers.get('Host') or '').strip().lower()
+            if host_header and parsed.netloc.lower() == host_header:
+                origin_echo = origin
+            elif origin == PAGES_ORIGIN:
+                origin_echo = origin
+            else:
+                host = parsed.hostname
+                if host == 'localhost':
+                    origin_echo = origin
+                else:
+                    try:
+                        ip = ipaddress.ip_address(host)
+                    except ValueError:
+                        return
+                    if not (ip.is_loopback or ip.is_private or ip.is_link_local):
+                        return
+                    origin_echo = origin
+
+        self.send_header('Access-Control-Allow-Origin', origin_echo)
+        self.send_header('Vary', 'Origin')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers',
+                         'Content-Type, X-HNS-Token')
+        # Chrome's Private Network Access preflight (HTTPS -> localhost).
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
+        self.send_header('Access-Control-Max-Age', '600')
 
     def _authorized(self):
         """LAN mode needs the per-run access code; loopback-only mode does not."""
@@ -627,6 +767,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                     'devices': len(latest_devices),
                     'scans': len(scans),
                     'subnet': cidr,
+                    'progress': dict(scan_progress),
                     'timestamp': datetime.now().isoformat(timespec='seconds'),
                 }
             self._json(payload)

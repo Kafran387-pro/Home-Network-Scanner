@@ -4,9 +4,16 @@
 // Demo Mode  -> clearly labelled sample data, never mixed with live results
 
 const DEFAULT_AGENT_PORT = 5000;
-const AGENT_TIMEOUT_MS = 2500;
+const AGENT_TIMEOUT_MS = 5000;
 const POLL_INTERVAL_MS = 1000;
 const MAX_POLLS = 180; // 3 min: a full /24 sweep on a slow/VPN link can exceed 60s
+
+// Reconnection - automatically recover when the agent starts after the page
+// has loaded, or when it comes back online after a temporary outage.
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+const RECONNECT_INTERVAL_MS = 5000;
+const RECONNECT_MAX_ATTEMPTS = 12; // ~1 minute of retries then stop
 
 // Sample devices - ONLY ever used in Demo Mode
 const DEMO_DEVICES = [
@@ -28,6 +35,9 @@ let scanHistory = [];
 let pollCount = 0;
 let pollTimer = null;
 let healthTimer = null;
+let demoTimer = null;
+let demoProgressTimers = [];
+let progressHideTimer = null;
 let agentUrl = '';
 let agentToken = '';
 let lastAgentError = '';
@@ -60,7 +70,7 @@ const storage = {
 // ---------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   Object.assign(dom, {
     scanBtn: document.getElementById('scanBtn'),
     stopBtn: document.getElementById('stopBtn'),
@@ -87,6 +97,21 @@ document.addEventListener('DOMContentLoaded', () => {
     deviceCount: document.getElementById('deviceCount'),
     openPorts: document.getElementById('openPorts'),
     riskCount: document.getElementById('riskCount'),
+    onlineCount: document.getElementById('onlineCount'),
+    unknownCount: document.getElementById('unknownCount'),
+    openPortsMeta: document.getElementById('openPortsMeta'),
+    riskCard: document.getElementById('riskCard'),
+    riskMeta: document.getElementById('riskMeta'),
+    lastScan: document.getElementById('lastScan'),
+    lastScanMeta: document.getElementById('lastScanMeta'),
+    sourceMode: document.getElementById('sourceMode'),
+    sourceDetail: document.getElementById('sourceDetail'),
+    scanProgress: document.getElementById('scanProgress'),
+    scanProgressLabel: document.getElementById('scanProgressLabel'),
+    scanProgressPercent: document.getElementById('scanProgressPercent'),
+    scanProgressBar: document.getElementById('scanProgressBar'),
+    scanProgressFill: document.getElementById('scanProgressFill'),
+    scanProgressMeta: document.getElementById('scanProgressMeta'),
     riskStats: document.getElementById('riskStats'),
     highCount: document.getElementById('highCount'),
     mediumCount: document.getElementById('mediumCount'),
@@ -174,8 +199,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const savedMode = storage.get('hns_mode');
   renderEmpty();
   setMode(savedMode === 'live' ? 'live' : 'demo', { silent: true, persist: false });
-  connectToAgent({ autoSwitch: savedMode !== 'demo' });
+  await connectToAgent({ autoSwitch: savedMode !== 'demo' });
   startHealthChecks();
+  // If we know an agent address but it didn't answer at boot, start the
+  // reconnection monitor so the agent is picked up as soon as it starts.
+  if (agentUrl && !agentOnline) {
+    startReconnectMonitor();
+  }
 });
 
 // ---------------------------------------------------------------
@@ -302,11 +332,20 @@ function normalizeAgentUrl(raw) {
 // No hardcoded localhost or laptop IP:
 //   - agent-served page  -> the injected origin (same origin as the page)
 //   - http static page   -> the same hostname the page was loaded from
+//   - file:// page       -> http://127.0.0.1:5000 (local agent on this machine)
 //   - https GitHub Pages -> empty; the user opens the agent dashboard or
 //                           enters the address printed by the agent
 function defaultAgentUrl(loc = location, injectedOrigin = window.__HNS_AGENT_ORIGIN__) {
   if (injectedOrigin) return normalizeAgentUrl(injectedOrigin);
-  if (!loc || loc.protocol !== 'http:' || !loc.hostname) return '';
+  if (!loc) return '';
+  // file:// pages can't derive an origin from the URL, so default to the
+  // local agent on this machine. This lets users open index.html directly
+  // on their laptop and have Live Mode just work.
+  // The OC browser reports file:// pages as protocol "oc-preview:".
+  if (loc.protocol === 'file:' || loc.protocol === 'oc-preview:') {
+    return 'http://127.0.0.1:' + DEFAULT_AGENT_PORT;
+  }
+  if (loc.protocol !== 'http:' || !loc.hostname) return '';
   let host = String(loc.hostname);
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
   if (host.includes(':')) host = '[' + host + ']';
@@ -346,11 +385,13 @@ async function applyAgentUrl() {
   agentToken = nextToken;
   const ok = await connectToAgent({ autoSwitch: false });
   if (ok) {
+    stopReconnect();
     storage.set('hns_agent_url', next);
     storage.set('hns_agent_token', nextToken);
     if (!scanning) setMode('live');
     toast('Connected to agent at ' + next, 'info');
   } else {
+    startReconnectMonitor();
     const reason = agentOfflineHint();
     agentUrl = previous;
     agentToken = previousToken;
@@ -378,30 +419,78 @@ async function connectToAgent({ autoSwitch = false } = {}) {
   }
 }
 
-// Lightweight health check. Only runs while the agent is known to be online,
-// so an offline agent does not spam failed requests in the console.
+// Stop any active reconnection retry loop.
+function stopReconnect() {
+  if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
+  reconnectAttempts = 0;
+}
+
+// Background reconnection monitor. Tries /status every RECONNECT_INTERVAL_MS
+// until the agent answers, then stops. Used when the agent starts after the
+// page has loaded, or when it comes back after an outage.
+function startReconnectMonitor() {
+  stopReconnect();
+  if (!agentUrl) return; // nothing to connect to yet
+
+  const tryConnect = async () => {
+    const ok = await connectToAgent({
+      autoSwitch: currentMode === 'live' && !scanning
+    });
+    if (ok) {
+      stopReconnect();
+      toast('Connected to agent at ' + agentUrl, 'info');
+    } else {
+      reconnectAttempts += 1;
+      if (reconnectAttempts >= RECONNECT_MAX_ATTEMPTS) {
+        stopReconnect();
+      }
+    }
+  };
+
+  tryConnect();
+  reconnectTimer = setInterval(tryConnect, RECONNECT_INTERVAL_MS);
+}
+
+// Lightweight health + recovery check.
+// - While online: verify the agent still answers (detect dropouts).
+// - While offline: keep trying /status so the agent is picked up as soon as it
+//   starts, without requiring the user to click Connect.
 function startHealthChecks() {
   if (healthTimer) clearInterval(healthTimer);
   healthTimer = setInterval(async () => {
-    if (!agentOnline || scanning) return;
-    try {
-      await agentFetch('/status');
-    } catch {
-      agentOnline = false;
-      updateModeUI();
-      // Report the drop, but leave the switch where the user put it.
-      toast('Agent went offline - press Live to reconnect, or use Demo Mode.', 'error');
+    if (scanning) return;
+    if (agentOnline) {
+      try {
+        await agentFetch('/status');
+      } catch {
+        agentOnline = false;
+        updateModeUI();
+        toast('Agent went offline - press Live to reconnect, or use Demo Mode.', 'error');
+        startReconnectMonitor();
+      }
+    } else {
+      await connectToAgent({
+        autoSwitch: currentMode === 'live' && !scanning
+      });
     }
-  }, 15000);
+  }, 5000);
 }
 
 function agentLost() {
   agentOnline = false;
   scanning = false;
+  clearTimeout(demoTimer);
+  clearDemoProgressTimers();
+  if (dom.scanProgress && !dom.scanProgress.hidden) {
+    failScanProgress('Agent connection lost before the scan finished.');
+  }
   // Keep the mode the user picked: a failed agent call must not silently flip
   // the switch back to Demo, which looked like "the button does nothing".
   updateModeUI();
   toast('Agent connection lost - press Live to reconnect, or use Demo Mode.', 'error');
+  // Start trying to reconnect immediately instead of waiting for the next
+  // health-check interval.
+  if (agentUrl) startReconnectMonitor();
 }
 
 // ---------------------------------------------------------------
@@ -411,13 +500,15 @@ function selectMode(mode) {
   if (scanning) { toast('Cannot switch mode during an active scan.', 'error'); return; }
 
   if (mode === 'demo') {
+    stopReconnect();
     setMode('demo');
     return;
   }
 
   // Live: switch immediately so the button state is never misleading, then
-  // check the agent in the background. A phone without a reachable agent still
-  // shows LIVE MODE plus an explicit "agent offline" explanation.
+  // check the agent in the background. If the agent isn't reachable yet, start
+  // the reconnection monitor so it picks up automatically when the agent
+  // starts (or comes back online).
   const typed = dom.agentUrl ? normalizeAgentUrl(dom.agentUrl.value) : agentUrl;
   if (typed !== agentUrl) {
     agentUrl = typed;
@@ -427,9 +518,11 @@ function selectMode(mode) {
   setMode('live');
   connectToAgent({ autoSwitch: false }).then((ok) => {
     if (ok) {
+      stopReconnect();
       storage.set('hns_agent_url', agentUrl);
     } else {
       toast(agentOfflineHint(), 'error');
+      startReconnectMonitor();
     }
   });
 }
@@ -546,6 +639,110 @@ function updateModeUI() {
   dom.scanBtn.disabled = scanning;
   dom.stopBtn.style.display = scanning ? 'inline-block' : 'none';
   dom.exportBtn.disabled = currentDevices.length === 0;
+  updateSummaryCards();
+}
+
+// ---------------------------------------------------------------
+// Scan progress
+// ---------------------------------------------------------------
+// Live progress comes from the agent's /status payload (phase + percent +
+// counters). Demo Mode walks through the same visual treatment with its own
+// labelled milestones so the two modes never look like real scanning.
+const PROGRESS_PHASE_LABELS = {
+  starting: 'Preparing live scan',
+  discovering: 'Discovering network neighbours',
+  sweeping: 'Probing network hosts',
+  ports: 'Checking common ports',
+  finalizing: 'Finalising scan results',
+  complete: 'Scan complete',
+  stopped: 'Scan stopped',
+  error: 'Scan failed'
+};
+
+function clearDemoProgressTimers() {
+  demoProgressTimers.forEach((timer) => clearTimeout(timer));
+  demoProgressTimers = [];
+}
+
+function setScanProgress(percent, label, meta) {
+  if (!dom.scanProgress) return;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  if (dom.scanProgressFill) dom.scanProgressFill.style.width = pct + '%';
+  if (dom.scanProgressPercent) dom.scanProgressPercent.textContent = pct + '%';
+  if (label && dom.scanProgressLabel) dom.scanProgressLabel.textContent = label;
+  if (meta !== undefined && dom.scanProgressMeta) dom.scanProgressMeta.textContent = meta;
+  if (dom.scanProgressBar) {
+    dom.scanProgressBar.setAttribute('aria-valuenow', String(pct));
+    const currentLabel = dom.scanProgressLabel ? dom.scanProgressLabel.textContent : 'Scan progress';
+    dom.scanProgressBar.setAttribute('aria-valuetext', currentLabel + ' ' + pct + '%');
+  }
+}
+
+function beginScanProgress(mode) {
+  if (!dom.scanProgress) return;
+  clearTimeout(progressHideTimer);
+  progressHideTimer = null;
+  clearDemoProgressTimers();
+  dom.scanProgress.hidden = false;
+  dom.scanProgress.classList.remove('is-complete', 'is-error', 'is-demo', 'is-live');
+  dom.scanProgress.classList.add(mode === 'demo' ? 'is-demo' : 'is-live');
+  setScanProgress(2,
+    mode === 'demo' ? 'Preparing demo scan' : 'Preparing live scan',
+    mode === 'demo'
+      ? 'Generating sample devices - no real scanning occurs.'
+      : 'Contacting the local agent...');
+}
+
+function applyAgentProgress(progress) {
+  if (!progress || !dom.scanProgress) return;
+  const phase = String(progress.phase || '');
+  const percent = Number(progress.percent) || 0;
+  let meta = progress.detail || '';
+  if (phase === 'sweeping' && progress.total) {
+    meta = 'Probing ' + progress.current + ' of ' + progress.total + ' addresses' +
+      (progress.devices ? ' - ' + progress.devices + ' responsive so far' : '') + '.';
+  } else if (phase === 'ports' && progress.total) {
+    meta = 'Checking ' + progress.current + ' of ' + progress.total +
+      ' device(s) for open TCP ports.';
+  }
+  dom.scanProgress.classList.remove('is-complete', 'is-error');
+  if (phase === 'complete') dom.scanProgress.classList.add('is-complete');
+  if (phase === 'error') dom.scanProgress.classList.add('is-error');
+  setScanProgress(percent, PROGRESS_PHASE_LABELS[phase] || 'Scanning network', meta);
+}
+
+function finishScanProgress(label, meta) {
+  if (!dom.scanProgress || dom.scanProgress.hidden) return;
+  dom.scanProgress.classList.remove('is-error');
+  dom.scanProgress.classList.add('is-complete');
+  setScanProgress(100, label || 'Scan complete', meta || '');
+  clearTimeout(progressHideTimer);
+  progressHideTimer = setTimeout(() => {
+    if (!scanning) dom.scanProgress.hidden = true;
+  }, 1600);
+}
+
+function failScanProgress(meta) {
+  if (!dom.scanProgress || dom.scanProgress.hidden) return;
+  dom.scanProgress.classList.remove('is-complete');
+  dom.scanProgress.classList.add('is-error');
+  const current = Number(dom.scanProgressBar && dom.scanProgressBar.getAttribute('aria-valuenow')) || 0;
+  setScanProgress(current, 'Scan failed', meta || 'The scan could not be completed.');
+  clearTimeout(progressHideTimer);
+  progressHideTimer = setTimeout(() => {
+    if (!scanning) dom.scanProgress.hidden = true;
+  }, 2600);
+}
+
+function stopScanProgress() {
+  if (!dom.scanProgress || dom.scanProgress.hidden) return;
+  dom.scanProgress.classList.remove('is-complete', 'is-error');
+  const current = Number(dom.scanProgressBar && dom.scanProgressBar.getAttribute('aria-valuenow')) || 0;
+  setScanProgress(current, 'Scan stopped', 'Stopped by user.');
+  clearTimeout(progressHideTimer);
+  progressHideTimer = setTimeout(() => {
+    if (!scanning) dom.scanProgress.hidden = true;
+  }, 1400);
 }
 
 // ---------------------------------------------------------------
@@ -575,12 +772,20 @@ async function startScan() {
   storage.set('hns_subnet', subnet);
 
   if (currentMode === 'demo') { startDemoScan(); return; }
+
+  // Live mode requires an agent connection. If we aren't connected yet, start
+  // the reconnection monitor and tell the user what to do.
+  if (!agentOnline) {
+    startReconnectMonitor();
+    toast('Agent not connected - starting Live Mode and reconnecting...', 'warn');
+  }
   await startLiveScan(subnet);
 }
 
 async function startLiveScan(subnet) {
   scanning = true;
   pollCount = 0;
+  beginScanProgress('live');
   updateModeUI();
 
   try {
@@ -591,13 +796,16 @@ async function startLiveScan(subnet) {
     });
     if (!sub.valid) {
       scanning = false;
+      failScanProgress('Agent rejected the subnet: ' + (sub.reason || 'invalid') + '.');
       updateModeUI();
       toast('Agent rejected subnet: ' + (sub.reason || 'invalid'), 'error');
       return;
     }
     const res = await agentFetch('/scan');
     if (res.status === 'already_scanning') {
-      // attach to the running scan
+      // Attach to the running scan and pick up its progress from /status.
+    } else {
+      setScanProgress(4, 'Starting live scan', 'Waiting for the local agent to begin...');
     }
     pollForResults();
   } catch {
@@ -610,6 +818,7 @@ function pollForResults() {
   pollCount += 1;
   if (pollCount > MAX_POLLS) {
     scanning = false;
+    failScanProgress('Scan timed out. Try Refresh in a moment.');
     updateModeUI();
     toast('Scan timed out - try Refresh in a moment.', 'error');
     return;
@@ -619,10 +828,23 @@ function pollForResults() {
     if (!scanning) return;
     try {
       const status = await agentFetch('/status');
-      if (status.scanning) { pollForResults(); return; }
+      if (status.scanning) {
+        if (status.progress) {
+          applyAgentProgress(status.progress);
+        } else {
+          // Older agent: estimate from polling so the UI still gives feedback.
+          const estimate = Math.min(92, 6 + pollCount * 2);
+          setScanProgress(estimate, 'Scanning network',
+            'Waiting for the local agent to finish...');
+        }
+        pollForResults();
+        return;
+      }
       const results = await agentFetch('/results');
       renderLiveResults(results, { addHistory: true });
       scanning = false;
+      finishScanProgress('Live scan complete',
+        ((results.devices || []).length) + ' device(s) found.');
       updateModeUI();
     } catch { agentLost(); }
   }, POLL_INTERVAL_MS);
@@ -653,10 +875,32 @@ function renderLiveResults(results, { addHistory = false } = {}) {
 
 function startDemoScan() {
   scanning = true;
+  beginScanProgress('demo');
   updateModeUI();
   renderEmpty();
 
-  setTimeout(() => {
+  if (demoTimer) clearTimeout(demoTimer);
+  demoProgressTimers.push(setTimeout(() => {
+    if (scanning && currentMode === 'demo') {
+      setScanProgress(34, 'Building sample inventory',
+        'Selecting clearly labelled demo devices...');
+    }
+  }, 280));
+  demoProgressTimers.push(setTimeout(() => {
+    if (scanning && currentMode === 'demo') {
+      setScanProgress(68, 'Scoring sample devices',
+        'Calculating example risk levels...');
+    }
+  }, 620));
+  demoProgressTimers.push(setTimeout(() => {
+    if (scanning && currentMode === 'demo') {
+      setScanProgress(88, 'Preparing demo results',
+        'Sample data only - no network traffic is generated.');
+    }
+  }, 980));
+
+  demoTimer = setTimeout(() => {
+    demoProgressTimers = [];
     // Sample subset, clearly labelled DEMO
     const shuffled = [...DEMO_DEVICES].sort(() => 0.5 - Math.random());
     const picked = shuffled.slice(0, Math.max(2, Math.floor(Math.random() * DEMO_DEVICES.length) + 1));
@@ -665,17 +909,22 @@ function startDemoScan() {
     renderDevices();
     addHistoryEntry('demo', currentDevices.length, currentDevices, dom.subnetInput.value);
     scanning = false;
+    finishScanProgress('Demo scan complete',
+      currentDevices.length + ' sample device(s) - not real scan results.');
     updateModeUI();
     toast('Demo scan complete - sample data only.', 'info');
-  }, 900);
+  }, 1200);
 }
 
 function stopScan() {
   if (!scanning) return;
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
+  clearDemoProgressTimers();
   if (currentMode === 'live') {
     agentFetch('/stop').catch(() => {});
   }
+  stopScanProgress();
   scanning = false;
   updateModeUI();
   toast('Scan stopped.', 'info');
@@ -712,6 +961,7 @@ function renderEmpty() {
   dom.riskCount.textContent = '0';
   updateRiskStats(0, 0, 0);
   dom.exportBtn.disabled = true;
+  updateSummaryCards();
 }
 
 function renderDevices() {
@@ -769,6 +1019,7 @@ function renderDevices() {
   dom.riskCount.textContent = risky;
   updateRiskStats(counts.High, counts.Medium, counts.Low);
   dom.exportBtn.disabled = currentDevices.length === 0;
+  updateSummaryCards();
 }
 
 function updateRiskStats(high, medium, low) {
@@ -776,6 +1027,69 @@ function updateRiskStats(high, medium, low) {
   dom.mediumCount.textContent = medium;
   dom.lowCount.textContent = low;
   dom.riskStats.style.display = (high + medium + low) > 0 ? 'grid' : 'none';
+}
+
+// Keep the overview cards derived from the same data as the table/history so
+// the summary never disagrees with the detailed views.
+function updateSummaryCards() {
+  if (!dom.riskCard) return;
+  let online = 0;
+  let unknown = 0;
+  let high = 0;
+  let medium = 0;
+  let risky = 0;
+  let withPorts = 0;
+  currentDevices.forEach(d => {
+    if ((d.status || 'Online') === 'Online') online += 1;
+    if (!d.mac || d.mac === 'unavailable') unknown += 1;
+    if ((d.openPorts || []).length > 0) withPorts += 1;
+    if (d.riskLevel === 'High') { high += 1; risky += 1; }
+    else if (d.riskLevel === 'Medium') { medium += 1; risky += 1; }
+  });
+
+  if (dom.onlineCount) dom.onlineCount.textContent = online;
+  if (dom.unknownCount) dom.unknownCount.textContent = unknown;
+  if (dom.openPortsMeta) {
+    dom.openPortsMeta.textContent = currentDevices.length
+      ? withPorts + ' device' + (withPorts === 1 ? '' : 's') + ' exposing services'
+      : 'Observed TCP services';
+  }
+  dom.riskCard.classList.toggle('has-alerts', risky > 0);
+  if (dom.riskMeta) {
+    dom.riskMeta.textContent = risky > 0
+      ? high + ' high \u00b7 ' + medium + ' medium'
+      : 'No high or medium alerts';
+  }
+
+  const latest = scanHistory[0];
+  if (dom.lastScan) {
+    if (latest && latest.date) {
+      const parts = String(latest.date).split(',');
+      dom.lastScan.textContent = parts[0].trim();
+      const time = parts.slice(1).join(',').trim();
+      if (dom.lastScanMeta) {
+        const count = Number(latest.devices) || 0;
+        dom.lastScanMeta.textContent =
+          (latest.mode === 'live' ? 'LIVE' : 'DEMO') +
+          (time ? ' \u00b7 ' + time : '') +
+          ' \u00b7 ' + count + ' device' + (count === 1 ? '' : 's');
+      }
+    } else {
+      dom.lastScan.textContent = '\u2014';
+      if (dom.lastScanMeta) dom.lastScanMeta.textContent = 'No completed scans yet';
+    }
+  }
+
+  if (dom.sourceMode) {
+    const live = currentMode === 'live';
+    dom.sourceMode.textContent = live ? 'LIVE' : 'DEMO';
+    dom.sourceMode.className = 'source-pill ' + (live ? 'live' : 'demo');
+  }
+  if (dom.sourceDetail) {
+    dom.sourceDetail.textContent = currentMode === 'live'
+      ? (agentOnline ? 'Connected to local agent' : 'Agent not connected')
+      : 'Sample data only';
+  }
 }
 
 // ---------------------------------------------------------------
@@ -803,6 +1117,7 @@ function loadHistory() {
 function renderHistory() {
   if (!scanHistory.length) {
     dom.scanHistory.innerHTML = '<p class="history-empty">No previous scans.</p>';
+    updateSummaryCards();
     return;
   }
   dom.scanHistory.innerHTML = scanHistory.map(e => `
@@ -810,6 +1125,7 @@ function renderHistory() {
       <span class="history-mode ${e.mode}">${e.mode === 'live' ? 'LIVE' : 'DEMO'}</span>
       <strong>${escapeHtml(e.date)}</strong> - ${e.devices} device(s), ${e.risky} risky - ${escapeHtml(e.subnet || '')}
     </p>`).join('');
+  updateSummaryCards();
 }
 
 // ---------------------------------------------------------------

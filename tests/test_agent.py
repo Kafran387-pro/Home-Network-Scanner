@@ -18,10 +18,14 @@ class AgentHTTPTests(unittest.TestCase):
         self._saved_auth = agent.AUTH_REQUIRED
         self._saved_token = agent.ACCESS_TOKEN
         self._saved_cidr = agent.target_cidr
+        self._saved_progress = dict(agent.scan_progress)
 
         agent.AUTH_REQUIRED = False
         agent.ACCESS_TOKEN = ''
         agent.target_cidr = '192.168.1.0/24'
+        agent.set_scan_progress(
+            active=False, percent=0, phase='idle', detail='Ready to scan',
+            current=0, total=0, devices=0, started_at=None)
 
         self.server = agent.HTTPServer(('127.0.0.1', 0), agent.AgentHandler)
         self.port = self.server.server_address[1]
@@ -36,6 +40,8 @@ class AgentHTTPTests(unittest.TestCase):
         agent.AUTH_REQUIRED = self._saved_auth
         agent.ACCESS_TOKEN = self._saved_token
         agent.target_cidr = self._saved_cidr
+        agent.scan_progress.clear()
+        agent.scan_progress.update(self._saved_progress)
 
     def request(self, method, path, headers=None, body=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
@@ -84,6 +90,31 @@ class AgentHTTPTests(unittest.TestCase):
         self.assertTrue(encoded.startswith('"') and encoded.endswith('"'))
         self.assertNotIn('</script', encoded)
         self.assertIn('<\\/script', encoded)
+
+    def test_status_exposes_scan_progress_snapshot(self):
+        status, _, body = self.request('GET', '/status')
+        self.assertEqual(status, 200)
+        progress = json.loads(body)['progress']
+        for key in ('active', 'percent', 'phase', 'detail', 'current', 'total', 'devices'):
+            self.assertIn(key, progress)
+
+        agent.set_scan_progress(active=True, percent=52, phase='ports',
+                                detail='Checking ports', current=3, total=12,
+                                devices=4)
+        status, _, body = self.request('GET', '/status')
+        self.assertEqual(status, 200)
+        progress = json.loads(body)['progress']
+        self.assertTrue(progress['active'])
+        self.assertEqual(progress['percent'], 52)
+        self.assertEqual(progress['phase'], 'ports')
+        self.assertEqual(progress['current'], 3)
+        self.assertEqual(progress['total'], 12)
+
+        # Progress is clamped to 0-100 so a bad update can never overflow the UI.
+        agent.set_scan_progress(percent=250)
+        self.assertEqual(agent.scan_progress['percent'], 100)
+        agent.set_scan_progress(percent=-10)
+        self.assertEqual(agent.scan_progress['percent'], 0)
 
     # ---------- LAN access code ----------
 

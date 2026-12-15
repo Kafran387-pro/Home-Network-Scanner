@@ -127,6 +127,65 @@
             <p>Run an authorized scan, watch live results from your local agent, and review exposure across your home network.</p>
           </div>
 
+          <!-- At-a-glance network posture. Values are kept in sync with the
+               existing table/risk data; no separate source of truth. -->
+          <div class="summary-grid" aria-label="Network summary">
+            <article class="summary-card summary-card-emphasis" id="deviceCard">
+              <div class="summary-card-top">
+                <span class="summary-label">Devices found</span>
+                <span class="summary-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                </span>
+              </div>
+              <div class="summary-value" id="deviceCount">0</div>
+              <p class="summary-meta"><span id="onlineCount">0</span> online <span class="summary-sep" aria-hidden="true">&middot;</span> <span id="unknownCount">0</span> without MAC</p>
+            </article>
+
+            <article class="summary-card">
+              <div class="summary-card-top">
+                <span class="summary-label">Open ports</span>
+                <span class="summary-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v3a5 5 0 0 1-10 0V7zM12 15v6"/></svg>
+                </span>
+              </div>
+              <div class="summary-value" id="openPorts">0</div>
+              <p class="summary-meta" id="openPortsMeta">Observed TCP services</p>
+            </article>
+
+            <article class="summary-card summary-card-attention" id="riskCard">
+              <div class="summary-card-top">
+                <span class="summary-label">Needs attention</span>
+                <span class="summary-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M12 3l9 16H3L12 3z"/><path d="M12 9v4M12 16h.01"/></svg>
+                </span>
+              </div>
+              <div class="summary-value" id="riskCount">0</div>
+              <p class="summary-meta" id="riskMeta">High + medium risk</p>
+            </article>
+
+            <article class="summary-card">
+              <div class="summary-card-top">
+                <span class="summary-label">Last scan</span>
+                <span class="summary-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+                </span>
+              </div>
+              <div class="summary-value summary-value-sm" id="lastScan">&mdash;</div>
+              <p class="summary-meta" id="lastScanMeta">No completed scans yet</p>
+            </article>
+
+            <article class="summary-card summary-card-source">
+              <div class="summary-card-top">
+                <span class="summary-label">Data source</span>
+                <span class="summary-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="6" cy="7" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="6" cy="17" r="1.2"/></svg>
+                </span>
+              </div>
+              <div class="summary-value summary-value-sm"><span class="source-pill demo" id="sourceMode">DEMO</span></div>
+              <p class="summary-meta" id="sourceDetail">Sample data only</p>
+            </article>
+          </div>
+
           <section class="hero">
             <div class="hero-content">
 
@@ -144,6 +203,20 @@
                     <button class="refresh-btn" id="refreshBtn" type="button">Refresh</button>
                   </div>
                 </div>
+
+                <!-- Live scan progress (agent-reported phases; simulated for Demo) -->
+                <div class="scan-progress" id="scanProgress" hidden>
+                  <div class="scan-progress-head">
+                    <span class="scan-progress-label" id="scanProgressLabel" aria-live="polite">Preparing scan</span>
+                    <span class="scan-progress-percent" id="scanProgressPercent">0%</span>
+                  </div>
+                  <div class="scan-progress-track" id="scanProgressBar" role="progressbar"
+                       aria-labelledby="scanProgressLabel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div class="scan-progress-fill" id="scanProgressFill"></div>
+                  </div>
+                  <p class="scan-progress-meta" id="scanProgressMeta">Waiting to start.</p>
+                </div>
+
                 <div class="hint">Enter a private network range (e.g. 192.168.1.0/24). Only scan networks you own.</div>
 
                 <!-- Agent connection status -->
@@ -181,21 +254,6 @@
 
                   <p class="mode-details">On a phone or another device, enter your computer's LAN address (e.g. <code>http://192.168.1.10:5000</code>) and start the agent with <code>py agent.py --lan</code>.</p>
                   <p class="mode-details">Recommended for phones: start <code>py agent.py --lan</code>, then open the dashboard URL the agent prints (for example <code>http://&lt;your-pc-ip&gt;:5000/</code>). The agent serves this same dashboard on one origin, so Live Mode works without mixed-content blocking and fills the access code automatically.</p>
-                </div>
-
-                <div class="stats-grid">
-                  <div class="stat-card">
-                    <div class="stat-value" id="deviceCount">0</div>
-                    <div class="stat-label">Devices Found</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-value" id="openPorts">0</div>
-                    <div class="stat-label">Open Ports</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-value" id="riskCount">0</div>
-                    <div class="stat-label">Risky Devices</div>
-                  </div>
                 </div>
               </div>
 
