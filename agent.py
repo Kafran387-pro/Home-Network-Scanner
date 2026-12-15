@@ -23,6 +23,7 @@ Only scan networks you own or have explicit permission to test.
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import hashlib
 import ipaddress
 import itertools
 import json
@@ -30,6 +31,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -41,6 +43,9 @@ from urllib.parse import parse_qs, urlsplit
 # ------------------------------------------------------------------
 HOST = '127.0.0.1'          # local only - never exposed to the network
 PORT = 5000
+USE_HTTPS = False           # set to True with --https to serve over HTTPS
+SSL_CERT_FILE = 'agent-cert.pem'
+SSL_KEY_FILE = 'agent-key.pem'
 
 # Security: when the agent is reachable from the LAN (--lan / --host 0.0.0.0)
 # every API call requires a per-run access code. The agent injects the code
@@ -51,10 +56,10 @@ ACCESS_TOKEN = ''
 PAGES_ORIGIN = 'https://kafran387-pro.github.io'
 
 # The agent also serves the dashboard itself, so a phone can open
-# http://<pc-ip>:5000/ and get the page AND the API from the same origin. That
-# avoids the mixed-content block that stops an https:// GitHub Pages tab from
-# calling an http:// LAN agent. Only these files are exposed: no directory
-# listing, no path traversal, no Python requirement.
+# http://<pc-ip>:5000/ or https://<pc-ip>:5000/ and get the page AND the API
+# from the same origin. That avoids the mixed-content block that stops an
+# https:// GitHub Pages tab from calling an http:// LAN agent. Only these files
+# are exposed: no directory listing, no path traversal, no Python requirement.
 SITE_ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC_FILES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
@@ -402,6 +407,94 @@ def vendor_for_mac(mac):
     if not mac:
         return 'Unknown'
     return OUI_VENDORS.get(mac.upper()[:8], 'Unknown')
+
+
+# ------------------------------------------------------------------
+# HTTPS certificate generation
+# ------------------------------------------------------------------
+def generate_self_signed_cert(cert_file, key_file, hostname):
+    """Generate a self-signed certificate and private key for HTTPS.
+
+    Uses Python's cryptography library if available, otherwise falls back
+    to openssl. The certificate is valid for 365 days and covers the
+    given hostname plus localhost.
+    """
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat
+        import cryptography
+
+        # Generate private key
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+        # Subject and issuer
+        subject = issuer = x509.Name([
+            x509.NameAttribute(NameOID.COUNTRY_NAME, 'US'),
+            x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, 'Local'),
+            x509.NameAttribute(NameOID.LOCALITY_NAME, 'Local'),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Home Network Scanner'),
+            x509.NameAttribute(NameOID.COMMON_NAME, hostname),
+        ])
+
+        # Build certificate
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(secrets.randbelow(2**64))
+            .not_valid_before(datetime.utcnow())
+            .not_valid_after(datetime.utcnow() + __import__('datetime').timedelta(days=365))
+            .add_extension(x509.SubjectAlternativeName([
+                x509.DNSName(hostname),
+                x509.DNSName('localhost'),
+                x509.IPAddress(ipaddress.ip_address('127.0.0.1')),
+            ]), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+
+        # Write key
+        with open(key_file, 'wb') as f:
+            f.write(key.private_bytes(
+                encoding=Encoding.PEM,
+                format=PrivateFormat.PKCS8,
+                encryption_algorithm=NoEncryption(),
+            ))
+
+        # Write cert
+        with open(cert_file, 'wb') as f:
+            f.write(cert.public_bytes(Encoding.PEM))
+
+        # Compute SHA-256 fingerprint for display
+        fingerprint = hashlib.sha256(cert.public_bytes(Encoding.DER)).hexdigest()
+        fingerprint_formatted = ':'.join(fingerprint[i:i+2] for i in range(0, len(fingerprint), 2))
+
+        return fingerprint_formatted
+
+    except ImportError:
+        # cryptography not available - fall back to openssl
+        import subprocess
+        subprocess.run([
+            'openssl', 'req', '-x509', '-newkey', 'rsa:2048',
+            '-keyout', key_file,
+            '-out', cert_file,
+            '-days', '365',
+            '-nodes',
+            '-subj', f'/C=US/ST=Local/L=Local/O=Home Network Scanner/CN={hostname}',
+            '-addext', f'subjectAltName=DNS:{hostname},DNS:localhost,IP:127.0.0.1',
+        ], check=True, capture_output=True)
+
+        # Compute fingerprint
+        result = subprocess.run(
+            ['openssl', 'x509', '-in', cert_file, '-noout', '-fingerprint', '-sha256'],
+            capture_output=True, text=True, check=True)
+        fingerprint_line = result.stdout.strip()
+        fingerprint_formatted = fingerprint_line.split('=', 1)[1] if '=' in fingerprint_line else fingerprint_line
+
+        return fingerprint_formatted
 
 
 # ------------------------------------------------------------------
@@ -921,6 +1014,8 @@ def main():
                         help=f'port to listen on (default {PORT})')
     parser.add_argument('--token', default=None,
                         help='fixed access code for LAN mode (default: random per run)')
+    parser.add_argument('--https', action='store_true',
+                        help='serve over HTTPS with a self-signed certificate')
     args = parser.parse_args()
 
     if args.host:
@@ -928,18 +1023,55 @@ def main():
     elif args.lan:
         HOST = '0.0.0.0'
     PORT = args.port
+    USE_HTTPS = args.https
+
+    # Generate self-signed certificate for HTTPS mode
+    ssl_context = None
+    cert_fingerprint = ''
+    if USE_HTTPS:
+        if not (os.path.exists(SSL_CERT_FILE) and os.path.exists(SSL_KEY_FILE)):
+            hostname = socket.gethostname()
+            try:
+                cert_fingerprint = generate_self_signed_cert(
+                    SSL_CERT_FILE, SSL_KEY_FILE, hostname)
+                print(f'Generated self-signed certificate: {SSL_CERT_FILE}')
+                print(f'Certificate SHA-256 fingerprint: {cert_fingerprint}')
+            except Exception as exc:
+                print(f'\nERROR: could not generate HTTPS certificate: {exc}')
+                print('Run generate-cert.ps1 (PowerShell) to create agent-cert.pem and agent-key.pem,')
+                print('then start the agent again with --https.')
+                USE_HTTPS = False
+                ssl_context = None
+        else:
+            # Compute fingerprint of existing cert
+            try:
+                from cryptography import x509
+                from cryptography.hazmat.primitives.serialization import Encoding
+                with open(SSL_CERT_FILE, 'rb') as f:
+                    cert = x509.load_pem_x509_certificate(f.read())
+                fingerprint = hashlib.sha256(
+                    cert.public_bytes(Encoding.DER)).hexdigest()
+                cert_fingerprint = ':'.join(
+                    fingerprint[i:i+2] for i in range(0, len(fingerprint), 2))
+            except Exception:
+                cert_fingerprint = 'unknown'
+
+        if USE_HTTPS:
+            ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_context.load_cert_chain(SSL_CERT_FILE, SSL_KEY_FILE)
 
     # Loopback-only use stays frictionless; anything reachable from the LAN
     # gets a per-run access code (the served dashboard receives it inline).
     AUTH_REQUIRED = HOST not in ('127.0.0.1', 'localhost', '::1')
     ACCESS_TOKEN = (args.token or secrets.token_urlsafe(9)) if AUTH_REQUIRED else ''
 
+    scheme = 'https' if USE_HTTPS else 'http'
     shown = '127.0.0.1' if HOST in ('127.0.0.1', 'localhost') else HOST
     lan_warning = ''
     if HOST == '0.0.0.0':
         lan_ips = lan_addresses()
         lan_lines = ''.join(
-            f'  Phone / LAN dashboard: http://{ip}:{PORT}/\n' for ip in lan_ips)
+            f'  Phone / LAN dashboard: {scheme}://{ip}:{PORT}/\n' for ip in lan_ips)
         lan_warning = (
             '\n  LAN MODE: the dashboard and API are reachable by any device on\n'
             '  your network. Every API call needs the access code shown above.\n'
@@ -949,13 +1081,20 @@ def main():
     auth_line = (ACCESS_TOKEN if AUTH_REQUIRED
                  else 'not required (loopback only)')
 
+    cert_note = ''
+    if USE_HTTPS:
+        cert_note = (
+            f'\n  HTTPS certificate fingerprint: {cert_fingerprint}\n'
+            '  Browsers will show a security warning for the self-signed\n'
+            '  certificate - click "Advanced" / "Proceed" to continue.\n')
+
     print(r"""
 +-------------------------------------------------------------------+
-|  Home Network Scanner - Local Agent                               |
+|  Home Network Security Scanner - Local Agent                      |
 |  ====================================                             |
-|  Agent URL : http://{host}:{port}
+|  Agent URL : {scheme}://{host}:{port}
 |  Access code: {auth:<51}|
-|  Dashboard : http://{host}:{port}/   (serves the same page)        |
+|  Dashboard : {scheme}://{host}:{port}/   (serves the same page)        |
 |  Frontend  : https://kafran387-pro.github.io/Home-Network-Scanner/ |
 |  ====================================                             |
 |  Endpoints:                                                       |
@@ -970,16 +1109,22 @@ def main():
 |  Notes:                                                           |
 |   - Default bind is 127.0.0.1 only (this machine)                  |
 |   - Start with --lan to allow phones on the same Wi-Fi             |
+|   - Start with --https to serve over HTTPS for GitHub Pages        |
 |   - --lan requires the access code above on every API call         |
-|   - Phones: open http://<pc-ip>:5000/ for Live Mode                |
+|   - Phones: open {scheme}://<pc-ip>:{port}/ for Live Mode          |
 |   - Standard library only - no pip installs needed                 |
 |   - Windows Firewall may ask: allow on Private network             |
 |   - Only scan networks you own or have permission to test          |
 |  Press Ctrl+C to stop.                                             |
 +-------------------------------------------------------------------+
-{lan}""".format(host=shown, port=PORT, lan=lan_warning, auth=auth_line))
+{lan}{cert}""".format(
+        scheme=scheme, host=shown, port=PORT, auth=auth_line,
+        lan=lan_warning, cert=cert_note))
     try:
         server = HTTPServer((HOST, PORT), AgentHandler)
+        if ssl_context:
+            server.socket = ssl_context.wrap_socket(
+                server.socket, server_side=True)
     except OSError as exc:
         print(f'ERROR: cannot bind to {HOST}:{PORT} - {exc}')
         print('Is another agent already running? Close it and retry.')

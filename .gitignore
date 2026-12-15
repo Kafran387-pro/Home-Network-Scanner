@@ -15,3 +15,7 @@ htmlcov/
 *.log
 exports/
 .flaskenv
+
+# Self-signed agent TLS certificates (generated per-run by generate-cert.ps1 or --https)
+agent-cert.pem
+agent-key.pem

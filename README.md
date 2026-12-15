@@ -1,6 +1,6 @@
-# Home Network Scanner
+# HOME NETWORK SECURITY SCANNER
 
-A static, mobile-friendly network scanner dashboard for GitHub Pages, with an optional local Python agent for **real** device discovery.
+A static, mobile-friendly network security scanner dashboard for GitHub Pages, with an optional local Python agent for **real** device discovery.
 
 > Only scan networks you own or have explicit permission to test.
 
@@ -25,6 +25,22 @@ py -u agent.py            # this computer only (no access code)
 py -u agent.py --lan      # also reachable from phones on the same Wi-Fi
 ```
 
+### Serve over HTTPS for GitHub Pages Live Mode (optional)
+
+An `https://` GitHub Pages page cannot call a plain `http://` agent (browser mixed-content block). To connect GitHub Pages HTTPS to the agent, serve the agent over HTTPS with a self-signed certificate:
+
+```powershell
+# 1. Generate the certificate and key (PowerShell, no extra install needed)
+.\generate-cert.ps1 -HostName "10.249.139.82"
+
+# 2. Start the agent over HTTPS on the LAN
+py -u agent.py --lan --https
+
+# 3. Open https://<pc-ip>:5000/ (accept the self-signed cert warning)
+```
+
+The certificate covers the hostname, `localhost`, `127.0.0.1` and the LAN IP you pass to `-HostName`. Browsers will show a "Not secure" warning - click **Advanced / Proceed** to continue. The generated `agent-cert.pem` and `agent-key.pem` are per-run and are not committed to the repository.
+
 The agent needs no pip packages. In `--lan` mode it prints the dashboard URLs for this computer's LAN addresses and a random **access code** for the run. Use `--token <code>` if you want a fixed code.
 
 | Endpoint | Purpose |
@@ -47,12 +63,21 @@ The agent needs no pip packages. In `--lan` mode it prints the dashboard URLs fo
 
 ### Live Mode on a phone
 
-An `https://` page is not allowed to call a plain `http://` LAN address, and `127.0.0.1` on a phone means the phone itself. The reliable, realistic path is therefore the agent-served dashboard:
+An `https://` page is not allowed to call a plain `http://` LAN address, and `127.0.0.1` on a phone means the phone itself. The reliable, realistic paths are:
+
+**Option A - Agent-served HTTP dashboard (no cert needed):**
 
 1. On the computer: `py -u agent.py --lan`.
 2. Copy the URL the agent prints, e.g. `Phone / LAN dashboard: http://192.168.1.10:5000/`.
 3. Open that URL on the phone (same Wi-Fi), allow the Windows firewall on a private network.
 4. The page loads from the agent, detects the injected origin and access code automatically, and Live Mode scans over the same origin - no mixed-content block and no address typing.
+
+**Option B - Agent-served HTTPS dashboard (for GitHub Pages HTTPS):**
+
+1. Generate a self-signed cert: `.\generate-cert.ps1 -HostName "<lan-ip>"`.
+2. Start the agent: `py -u agent.py --lan --https`.
+3. Open `https://<lan-ip>:5000/` on the phone (accept the self-signed warning).
+4. Live Mode works over HTTPS with no mixed-content block.
 
 Nothing is hardcoded: the frontend uses the origin injected by the agent, or the host it was served from. On the GitHub Pages tab no agent address is assumed; the Live panel asks for the address printed by the agent. That tab can still drive a **loopback** agent from a desktop browser, where browsers allow localhost access; a phone cannot.
 

@@ -564,7 +564,7 @@ function toggleMode() {
 // A phone cannot reach 127.0.0.1 on your PC, and desktop browsers block plain
 // http requests made from an https page to a LAN address.
 function isLoopbackAgent() {
-  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(agentUrl);
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(agentUrl);
 }
 // True when the dashboard itself runs on this machine (not on a phone/LAN device).
 function pageIsLocal() {
@@ -572,6 +572,8 @@ function pageIsLocal() {
     /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(location.hostname);
 }
 function mixedContentBlocked() {
+  // Mixed content is only a problem when the page is HTTPS and the agent is HTTP.
+  // HTTPS page + HTTPS agent is fine (CORS allows the Pages origin).
   return location.protocol === 'https:' && /^http:\/\//i.test(agentUrl) && !isLoopbackAgent();
 }
 function agentOfflineHint() {
