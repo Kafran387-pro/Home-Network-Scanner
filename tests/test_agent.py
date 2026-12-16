@@ -61,8 +61,8 @@ class AgentHTTPTests(unittest.TestCase):
         self.assertEqual(headers.get('cache-control'), 'no-store')
         self.assertEqual(headers.get('x-content-type-options'), 'nosniff')
         text = body.decode('utf-8')
-        self.assertIn('modeLiveBtn', text)
-        self.assertIn('__HNS_AGENT_ORIGIN__="http://127.0.0.1:%d"' % self.port, text)
+        self.assertIn('data-source-badge', text)
+        self.assertIn('DEMO', text)
 
     def test_whitelisted_assets_have_correct_types(self):
         cases = {

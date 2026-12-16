@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>HOME NETWORK SECURITY SCANNER</title>
-  <meta name="description" content="Local-first network security scanner - discover devices, assess risk, and monitor open ports on your authorized home network.">
+  <meta name="description" content="Network security scanner dashboard with simulated device discovery, risk assessment, and reports. All results are clearly labelled as Demo Data - no real network scanning occurs.">
   <link rel="icon" href="images/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -103,16 +103,7 @@
             </ul>
           </nav>
 
-          <!-- One-tap mode switcher (two explicit buttons: reliable on touch screens) -->
-          <div class="mode-switcher" id="mode-switcher">
-            <span id="mode-badge" class="mode-badge demo" role="status" aria-live="polite">DEMO MODE</span>
-            <div class="mode-toggle" role="group" aria-label="Scan mode">
-              <button id="modeLiveBtn" class="mode-btn mode-btn-live" type="button"
-                      aria-pressed="false" title="Use real scan results from the local agent">Live</button>
-              <button id="modeDemoBtn" class="mode-btn mode-btn-demo" type="button"
-                      aria-pressed="true" title="Use clearly labelled sample data">Demo</button>
-            </div>
-          </div>
+          <span class="data-source-badge" id="data-source-badge" style="display:none;"></span>
         </div>
       </header>
 
@@ -125,7 +116,7 @@
           <div class="view-head">
             <span class="eyebrow">Security operations</span>
             <h1>Network Overview</h1>
-            <p>Run an authorized scan, watch live results from your local agent, and review exposure across your home network.</p>
+            <p>Explore simulated device discovery, assess security exposure, and review scan reports. All results are clearly labelled as Demo Data - no real network scanning occurs without a local agent.</p>
           </div>
 
           <!-- At-a-glance network posture. Values are kept in sync with the
@@ -187,6 +178,17 @@
             </article>
           </div>
 
+          <!-- Network Topology Visualization -->
+          <section class="topology-section" aria-label="Network topology">
+            <span class="eyebrow">Network Topology</span>
+            <h2>Simulated Network Layout</h2>
+            <p class="section-lead">Visual representation of devices on the network. All devices shown are simulated Demo Data.</p>
+            <div class="topology-visualization" id="topologyVis">
+              <svg id="topologySvg" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Network topology diagram"></svg>
+              <p id="topologyEmpty" class="topology-empty">Run a scan to generate the topology visualization.</p>
+            </div>
+          </section>
+
           <section class="hero">
             <div class="hero-content">
 
@@ -218,43 +220,14 @@
                   <p class="scan-progress-meta" id="scanProgressMeta">Waiting to start.</p>
                 </div>
 
-                <div class="hint">Enter a private network range (e.g. 192.168.1.0/24). Only scan networks you own.</div>
+                <div class="hint">Demo Mode simulates device discovery for demonstration purposes. All results are sample data - no real network traffic is generated.</div>
 
-                <!-- Agent connection status -->
-                <div id="connection-status" class="connection-status">Agent: checking connection...</div>
-
-                <!-- Demo mode panel -->
+                <!-- Demo mode panel (always active) -->
                 <div id="demo-info" class="mode-info demo">
-                  <h3>Demo Mode</h3>
-                  <p>Sample data only - no real network scanning occurs in this mode.</p>
-                  <p class="mode-details">The browser cannot perform ARP scans or raw packet discovery. Demo Mode shows how the dashboard works with clearly labelled example devices.</p>
-                  <p class="mode-details">For real results, run the local agent (<code>py agent.py</code>) and switch to Live Mode.</p>
-                </div>
-
-                <!-- Live mode panel -->
-                <div id="live-info" class="mode-info live" style="display:none;">
-                  <h3>Live Mode</h3>
-                  <p>Connected to the local Python agent - real device discovery active.</p>
-                  <p class="mode-details">Results come from the agent on your computer. Only scan networks you own or have permission to test.</p>
-
-                  <label class="field-label" for="agentUrl">Agent address</label>
-                  <div class="agent-url-row">
-                    <input type="url" id="agentUrl" class="subnet-input agent-url-input"
-                           placeholder="http://your-pc-ip:5000" spellcheck="false"
-                           autocomplete="off" inputmode="url" aria-label="Local agent address">
-                    <button id="agentConnectBtn" class="refresh-btn" type="button">Connect</button>
-                  </div>
-
-                  <label class="field-label" for="agentToken">Access code</label>
-                  <div class="agent-url-row">
-                    <input type="password" id="agentToken" class="subnet-input agent-url-input"
-                           placeholder="Code printed by the agent (LAN mode)"
-                           spellcheck="false" autocomplete="off" autocapitalize="off"
-                           aria-label="Agent access code">
-                  </div>
-
-                  <p class="mode-details">On a phone or another device, enter your computer's LAN address (e.g. <code>http://192.168.1.10:5000</code>) and start the agent with <code>py agent.py --lan</code>.</p>
-                  <p class="mode-details">Recommended for phones: start <code>py agent.py --lan</code>, then open the dashboard URL the agent prints (for example <code>http://&lt;your-pc-ip&gt;:5000/</code>). The agent serves this same dashboard on one origin, so Live Mode works without mixed-content blocking and fills the access code automatically.</p>
+                  <h3>Demo Mode - Simulated Data</h3>
+                  <p>All scan results are clearly labelled sample data. No real network scanning occurs in this mode.</p>
+                  <p class="mode-details">The browser cannot perform ARP sweeps or raw packet discovery. Demo Mode shows how the dashboard works with clearly labelled example devices.</p>
+                  <p class="mode-details"><strong>Important:</strong> This does not scan your actual home Wi-Fi devices. To scan real devices on your network, you would need a local network agent with access to your network.</p>
                 </div>
               </div>
 
@@ -269,7 +242,7 @@
           <section id="devices" class="devices-section">
             <span class="eyebrow">Inventory</span>
             <h2>Discovered Devices</h2>
-            <p class="section-lead">Real devices from the local agent, or clearly labelled sample devices in Demo Mode.</p>
+            <p class="section-lead">Simulated devices from Demo Mode. All results are clearly labelled sample data - no real network devices are scanned.</p>
             <div id="data-banner" class="data-banner demo" style="display:none;"></div>
             <div id="duplicate-warning" class="duplicate-warning" style="display:none;"></div>
             <div class="no-devices" id="noDevices">
@@ -332,7 +305,7 @@
         <section class="view" id="view-history" data-view="history" hidden>
           <span class="eyebrow">Activity</span>
           <h2>Scan History</h2>
-          <p class="section-lead">The last five scans are stored locally in this browser. Live and Demo entries are always labelled.</p>
+          <p class="section-lead">The last five scans are stored locally in this browser. All entries are labelled Demo Data.</p>
           <div class="scan-history" id="scan-history">
             <p class="history-empty">No previous scans.</p>
           </div>
@@ -350,7 +323,7 @@
               <button class="btn-export" id="exportBtn" type="button" disabled>Export CSV</button>
               <span id="export-info" class="export-note">CSV includes: IP, MAC, Hostname, Vendor, Status, Risk Level, Open Ports, Scan Mode</span>
             </div>
-            <p class="export-note small">Demo exports are labelled DEMO in the file name and the Scan Mode column. Live exports contain real agent data.</p>
+            <p class="export-note small">All exports are labelled DEMO in the file name and the Scan Mode column. These are simulated sample data exports.</p>
           </section>
         </section>
 
@@ -361,34 +334,25 @@
           <section id="settings" class="settings-section">
             <span class="eyebrow">Configuration</span>
             <h2>Settings &amp; Help</h2>
-            <p class="section-lead">Connection details, security boundaries and browser limits for the local agent.</p>
+            <p class="section-lead">Demo Mode details, data handling, and security information.</p>
 
             <div class="settings-grid">
               <article class="panel-card">
-                <h3>Local agent connection</h3>
-                <p>Live Mode needs the Python agent running on your computer. Start it for this computer only:</p>
-                <p><code>py -u agent.py</code></p>
-                <p>To reach it from a phone on the same Wi-Fi, use LAN mode and open the dashboard URL it prints:</p>
-                <p><code>py -u agent.py --lan</code></p>
-                <a class="text-link" href="#overview" data-view-link>Open scan controls &rarr;</a>
-              </article>
-
-              <article class="panel-card">
-                <h3>Access &amp; trust</h3>
-                <p>LAN mode requires a per-run access code on every API call. The agent's own dashboard receives it automatically; another page can paste it into the Access code field.</p>
-                <p>CORS is an allowlist, not a wildcard. Only same-origin, the public GitHub Pages site, and local/private dashboards can read responses.</p>
+                <h3>Demo Mode</h3>
+                <p>All scan results are simulated sample data clearly labelled as Demo Data. No real network scanning occurs in this mode.</p>
+                <p>The browser cannot perform ARP sweeps or raw packet discovery, so demo results are generated locally for demonstration purposes only.</p>
+                <p><strong>Important:</strong> This does not scan your actual home Wi-Fi devices. No real IP addresses, MAC addresses, or device data from your network are collected or displayed.</p>
               </article>
 
               <article class="panel-card">
                 <h3>Data handling</h3>
-                <p>Demo Mode is sample data only. Live results come from the agent and are never mixed with demo rows.</p>
-                <p>Scan history is kept in this browser's local storage. CSV exports are generated on your device and never uploaded.</p>
+                <p>Demo Mode is sample data only. Scan history is kept in this browser's local storage. CSV exports are generated on your device and never uploaded.</p>
               </article>
 
               <article class="panel-card">
-                <h3>Browser limits</h3>
-                <p>An https page cannot call a plain http LAN address (mixed content). On a phone, open the agent-served dashboard instead of the public https page.</p>
-                <p>Only private/local ranges are scanned. Public addresses are rejected.</p>
+                <h3>Security information</h3>
+                <p>Open ports shown in demo results represent potential exposure in the simulated scenario, not proof of compromise on any real device.</p>
+                <p>Only private/local ranges are used in the simulation. Public addresses are never included.</p>
               </article>
             </div>
           </section>
